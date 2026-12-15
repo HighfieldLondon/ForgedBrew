@@ -136,8 +136,11 @@ nonisolated struct CaskMetadata: Codable, Sendable, Identifiable, Hashable {
     /// Whether the app updates itself (`auto_updates`), so Homebrew won't manage
     /// its version. nil when the cask doesn't declare it.
     let autoUpdates: Bool?
-    /// Whether Homebrew has deprecated this cask (`deprecated`). Defaults to
-    /// false when the key is absent (see the decode init).
+    /// Whether Homebrew has retired this cask: `deprecated` OR `disabled`. The
+    /// API flags them independently, and since September 2026 several hundred
+    /// casks that fail Gatekeeper are disabled WITHOUT being deprecated. Homebrew
+    /// refuses to install those, so they're kept out of the catalog the same way.
+    /// Defaults to false when the keys are absent (see the decode init).
     let deprecated: Bool
     /// Git HEAD SHA of the tap the cask came from (`tap_git_head`). Provenance
     /// metadata; nil when not provided.
@@ -175,6 +178,7 @@ nonisolated struct CaskMetadata: Codable, Sendable, Identifiable, Hashable {
         case version
         case autoUpdates = "auto_updates"
         case deprecated
+        case disabled   // decode only; folded into `deprecated`
         case tapGitHead = "tap_git_head"
         case dependsOn = "depends_on"
         case rubySourcePath = "ruby_source_path"
@@ -231,7 +235,9 @@ nonisolated struct CaskMetadata: Codable, Sendable, Identifiable, Hashable {
         self.downloadURL = try container.decodeIfPresent(String.self, forKey: .downloadURL)
         self.version = try container.decodeIfPresent(String.self, forKey: .version)
         self.autoUpdates = try container.decodeIfPresent(Bool.self, forKey: .autoUpdates)
-        self.deprecated = try container.decodeIfPresent(Bool.self, forKey: .deprecated) ?? false
+        let isDeprecated = try container.decodeIfPresent(Bool.self, forKey: .deprecated) ?? false
+        let isDisabled = try container.decodeIfPresent(Bool.self, forKey: .disabled) ?? false
+        self.deprecated = isDeprecated || isDisabled
         self.tapGitHead = try container.decodeIfPresent(String.self, forKey: .tapGitHead)
         self.dependsOn = try container.decodeIfPresent(CaskDependsOn.self, forKey: .dependsOn)
         self.rubySourcePath = try container.decodeIfPresent(String.self, forKey: .rubySourcePath)

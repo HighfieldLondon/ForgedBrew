@@ -222,10 +222,8 @@ struct AppUpdatesView: View {
     @ViewBuilder
     private var categorySections: some View {
         let updates = service.visibleUpdates(filter: category).filter(matchesSearch)
-        // The Installed page lists every non-Homebrew app inline (a leftover
-        // parked app just carries its "Parked" badge). App-level parking is no
-        // longer offered from these screens — any historical app parks live on
-        // the shared Parked sidebar screen — so there's nothing to exclude here.
+        // The Installed page lists every non-Homebrew app inline; ignored ones
+        // stay listed, tagged "Ignored", so they can be un-ignored here.
         let apps = appSortOrder.wrappedValue.sorted(
             service.installedApps(filter: category)
                 .filter(matchesSearch)
@@ -493,6 +491,14 @@ private struct AppUpdateRow: View {
                         .buttonStyle(PillActionButtonStyle(tint: Color.accentColor))
                         .help("Open \(update.appName) so you can update it from within the app itself")
 
+                        Button {
+                            service.ignore(bundleID: update.bundleID, appName: update.appName)
+                        } label: {
+                            Text("Ignore Updates")
+                        }
+                        .buttonStyle(PillActionButtonStyle(tint: .secondary))
+                        .help("Stop listing and counting updates for \(update.appName). Undo it in Settings \u{25B8} Ignore List.")
+
                         UninstallAppButton(
                             appPath: update.appPath,
                             appName: update.appName,
@@ -656,7 +662,7 @@ private struct InstalledAppRow: View {
             HStack(spacing: 8) {
                 // "Up to date" stays as a quiet status hint when there's no
                 // pending update, so the row still reads as current at a glance.
-                if app.update == nil && !service.isParked(app.bundleID) {
+                if app.update == nil && !service.isIgnored(app.bundleID) {
                     Label("Up to date", systemImage: "checkmark.circle")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.green)
@@ -671,6 +677,21 @@ private struct InstalledAppRow: View {
                 }
                 .buttonStyle(PillActionButtonStyle(tint: Color.accentColor))
                 .help("Open \(app.appName) so you can update it from within the app itself")
+
+                let ignored = service.isIgnored(app.bundleID)
+                Button {
+                    if ignored {
+                        service.stopIgnoring(app.bundleID)
+                    } else {
+                        service.ignore(bundleID: app.bundleID, appName: app.appName)
+                    }
+                } label: {
+                    Text(ignored ? "Stop Ignoring" : "Ignore Updates")
+                }
+                .buttonStyle(PillActionButtonStyle(tint: .secondary))
+                .help(ignored
+                      ? "List and count updates for \(app.appName) again"
+                      : "Stop listing and counting updates for \(app.appName)")
 
                 UninstallAppButton(
                     appPath: app.appPath,
@@ -723,10 +744,10 @@ private struct InstalledAppRow: View {
         // Version line — own row, styled 1:1 with the Homebrew Installed/Updates
         // screens (size 12 semibold; orange "old → new" when an update is available).
         HStack(spacing: 6) {
-            // A parked app reads as Parked here, not as "update available":
+            // An ignored app reads as Ignored here, not as "update available":
             // suppress the orange "old → new" arrow even if a newer version
             // exists, and just show the current installed version.
-            if !service.isParked(app.bundleID), let update = app.update, let available = update.availableVersion {
+            if !service.isIgnored(app.bundleID), let update = app.update, let available = update.availableVersion {
                 Text("\(app.installedVersion.isEmpty ? "?" : app.installedVersion) → \(available)")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.orange)
@@ -735,8 +756,8 @@ private struct InstalledAppRow: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            if service.isParked(app.bundleID) {
-                Label("Parked", systemImage: "parkingsign.circle")
+            if service.isIgnored(app.bundleID) {
+                Label("Ignored", systemImage: "bell.slash")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 5)
@@ -761,80 +782,6 @@ private struct InstalledAppRow: View {
         .labelStyle(.titleAndIcon)
     }
 }
-
-// MARK: - Parked app-update row
-
-// Internal (not private) so the unified Parked sidebar screen can reuse this
-// row to show parked Mac App Store / Other apps alongside parked Homebrew packages.
-struct ParkedAppUpdateRow: View {
-    let record: ParkedAppUpdate
-    let service: AppUpdateService
-
-    // Shared, configured once — avoids rebuilding a DateFormatter in the row body
-    // on every render.
-    private static let expiryFormatter: DateFormatter = {
-        let fmt = DateFormatter()
-        fmt.dateStyle = .medium
-        fmt.timeStyle = .short
-        return fmt
-    }()
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: record.parkType.symbol)
-                .foregroundStyle(.secondary)
-                .frame(width: 24)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(record.appName)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1)
-                Text(parkDescription)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            // Change-hold control.
-            Menu {
-                Button("Indefinitely") { service.changePark(bundleID: record.bundleID, parkType: .indefinite) }
-                Button("Until next version") { service.changePark(bundleID: record.bundleID, parkType: .untilNextVersion) }
-                Menu("For a set time") {
-                    Button("1 day")   { service.changePark(bundleID: record.bundleID, parkType: .duration, duration: .oneDay) }
-                    Button("1 week")  { service.changePark(bundleID: record.bundleID, parkType: .duration, duration: .oneWeek) }
-                    Button("1 month") { service.changePark(bundleID: record.bundleID, parkType: .duration, duration: .oneMonth) }
-                }
-            } label: {
-                Text("Change hold")
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Change how long this app update stays parked")
-
-            Button("Unpark") { service.unpark(record.bundleID) }
-                .help("Stop holding this update — it returns to the App Updates list")
-        }
-        .padding(10)
-        .background(Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private var parkDescription: String {
-        switch record.parkType {
-        case .indefinite:
-            return "Held indefinitely"
-        case .untilNextVersion:
-            if let v = record.parkedVersion { return "Held until a version newer than \(v) ships" }
-            return "Held until the next version ships"
-        case .duration:
-            if let expires = record.expiresAt {
-                return "Held until \(Self.expiryFormatter.string(from: expires))"
-            }
-            return "Held for a set time"
-        }
-    }
-}
-
 
 // MARK: - Uninstall button (non-Homebrew apps)
 //

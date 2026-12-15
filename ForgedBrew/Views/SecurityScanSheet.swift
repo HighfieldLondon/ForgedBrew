@@ -3,7 +3,6 @@ import AppKit
 
 // A short "Last scanned <date>" caption for a scan sheet footer. Returns an
 // empty string for a never-run scan (.distantPast) so callers can hide it.
-// Defined once at module scope here and reused by TrustMaintenanceSheet.
 func lastScannedCaption(_ date: Date) -> String {
     guard date != .distantPast else { return "" }
     let df = DateFormatter()

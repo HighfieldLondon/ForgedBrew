@@ -784,6 +784,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if isAutomaticLaunch && StartupSettings.shared.shouldStartHeadless {
                 StartupSettings.shared.enterHeadlessMode()
             }
+
+            // Start the launch refresh here rather than from the main window: a
+            // headless login launch has no window, and the menu bar count still
+            // has to fill in.
+            Task { await BackgroundRefreshCoordinator.shared.launchRefresh(appData: AppDataService.shared) }
         }
 
         // Track window visibility so the temporary Dock icon (when Keep in Dock
@@ -1161,14 +1166,6 @@ struct ForgedBrewApp: App {
     // Empty = the app has never shown Welcome (i.e. a fresh first install).
     @AppStorage("forgedbrewLastWelcomeVersion") private var lastWelcomeVersion = ""
 
-    // The number shown on the Dock badge / menu bar extra: every available
-    // update the user can actually act on — Homebrew packages PLUS Mac/other
-    // apps — with parked items already excluded by both sources.
-    private var availableUpdateTotal: Int {
-        appDataService.outdatedExcludingParked().count
-            + AppUpdateService.shared.visibleUpdates().count
-    }
-
     // Current marketing version, e.g. "1.2.0".
     private var currentAppVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
@@ -1261,36 +1258,17 @@ struct ForgedBrewApp: App {
                 if !StartupSettings.shared.isRunningHeadless {
                     showWelcomeIfNeeded()
                 }
-                await appDataService.fetchBrewVersion()
-                // Full app-wide refresh on launch: Homebrew data AND the
-                // Mac/other-app scan, so every panel (Installed, Updates,
-                // Mac/Other apps, Parked, disk/badges) is populated up front
-                // instead of only when the user first visits each page (Bug 4).
-                // refreshEverything() toggles isRefreshingEverything, which the
-                // overlay below watches to show a non-blocking progress banner.
-                await appDataService.refreshEverything()
-                // Stamp the Dock (and menu bar) badge with the available-update
-                // total once the first refresh lands.
-                StartupSettings.shared.updateBadge(count: availableUpdateTotal)
-                // Start the periodic background update checks (runs even in
-                // menu-bar-only mode). Seed its notification baseline with the
-                // count we just found so pre-existing updates do not fire a
-                // notification — only NEW ones discovered on a later tick do.
-                BackgroundRefreshCoordinator.shared.setBaseline(total: availableUpdateTotal)
-                BackgroundRefreshCoordinator.shared.configure(appData: appDataService)
-            }
-            // Keep the badge in sync as Homebrew updates / parks change.
-            .onChange(of: appDataService.outdatedExcludingParked().count) {
-                StartupSettings.shared.updateBadge(count: availableUpdateTotal)
-            }
-            // Keep the badge in sync as Mac/other app updates are scanned/parked.
-            .onChange(of: AppUpdateService.shared.visibleUpdates().count) {
-                StartupSettings.shared.updateBadge(count: availableUpdateTotal)
+                // Full app-wide refresh: Homebrew data AND the Mac/other-app
+                // scan, so every panel is populated up front (Bug 4). Shared
+                // with the AppDelegate, which starts it at launch because this
+                // .task never runs on a windowless login launch. The badge is
+                // kept in sync by the coordinator for the same reason.
+                await BackgroundRefreshCoordinator.shared.launchRefresh(appData: appDataService)
             }
             // First-run gate: if Homebrew isn't installed, greet the user with
             // a sheet that explains why and offers a one-tap path to install it
-            // (brew.sh + the copyable install command). fetchBrewVersion() above
-            // sets brewMissing from a fast filesystem check.
+            // (brew.sh + the copyable install command). fetchBrewVersion(), run by
+            // the launch refresh, sets brewMissing from a fast filesystem check.
             .sheet(isPresented: Bindable(appDataService).brewMissing) {
                 HomebrewMissingSheet(
                     isPresented: Bindable(appDataService).brewMissing

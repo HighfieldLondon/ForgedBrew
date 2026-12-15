@@ -288,6 +288,9 @@ private struct GeneralAndUpdatesSettingsTab: View {
     // it always reflects the real system state (login item plus activation policy).
     @State private var startup = StartupSettings.shared
 
+    // Owns the Homebrew-only switch and the Ignore List.
+    private let appUpdates = AppUpdateService.shared
+
     // --- System access state ---
     // Whether macOS has granted Full Disk Access (probed via the TCC dir read).
     // Refreshed on appear so it reflects changes the user makes in System
@@ -377,6 +380,7 @@ private struct GeneralAndUpdatesSettingsTab: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch)
                 .tint(Color(red: 0.20, green: 0.55, blue: 0.34))
@@ -387,11 +391,12 @@ private struct GeneralAndUpdatesSettingsTab: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Keep in Dock")
                             .font(.system(size: 13, weight: .medium))
-                        Text("Show the ForgedBrew icon in the Dock all the time, with the number of available updates as a badge. Turn this off to keep the Dock clear \u{2014} opening ForgedBrew from the menu bar will show a Dock icon only while its window is open.")
+                        Text("Show the ForgedBrew icon in the Dock all the time. Turn this off to keep the Dock clear \u{2014} opening ForgedBrew from the menu bar will show a Dock icon only while its window is open.")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch)
                 .tint(Color(red: 0.20, green: 0.55, blue: 0.34))
@@ -402,11 +407,48 @@ private struct GeneralAndUpdatesSettingsTab: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Show in menu bar")
                             .font(.system(size: 13, weight: .medium))
-                        Text("Add a ForgedBrew icon to the menu bar, badged with the number of available updates. Click it for Homebrew\u{2019}s health, what needs updating, and an Update All \u{2014} or right-click for a quick Open / Refresh / Quit menu. When this is on and ForgedBrew launches at login, it starts quietly in the menu bar without opening the window \u{2014} click the icon and choose \u{201C}Open ForgedBrew\u{201D} to bring it up.")
+                        Text("Add a ForgedBrew icon to the menu bar. Click it for Homebrew\u{2019}s health, what needs updating, and an Update All \u{2014} or right-click for a quick Open / Refresh / Quit menu. When this is on and ForgedBrew launches at login, it starts quietly in the menu bar without opening the window \u{2014} click the icon and choose \u{201C}Open ForgedBrew\u{201D} to bring it up.")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .toggleStyle(.switch)
+                .tint(Color(red: 0.20, green: 0.55, blue: 0.34))
+
+                Divider()
+
+                Toggle(isOn: $startup.showDockBadge) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Show update count on the Dock icon")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("The red number showing how many updates are available. Background checks and notifications carry on either way.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .toggleStyle(.switch)
+                .tint(Color(red: 0.20, green: 0.55, blue: 0.34))
+
+                if startup.showDockBadge && startup.isDockBadgeBlocked {
+                    dockBadgeBlockedRow
+                }
+
+                Divider()
+
+                Toggle(isOn: $startup.showMenuBarBadge) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Show update count in the menu bar")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("The number on the menu bar icon. Turn it off for a plain mug \u{2014} background checks and notifications carry on either way.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch)
                 .tint(Color(red: 0.20, green: 0.55, blue: 0.34))
@@ -561,6 +603,7 @@ private struct GeneralAndUpdatesSettingsTab: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch)
                 .tint(Color(red: 0.20, green: 0.55, blue: 0.34))
@@ -568,6 +611,34 @@ private struct GeneralAndUpdatesSettingsTab: View {
                 // screen reflect the new setting without a manual refresh.
                 .onChange(of: includeSelfUpdatingApps) { _, _ in
                     Task { await appData.refreshInstalled() }
+                }
+            }
+
+            // Non-Homebrew apps: skip them entirely, or ignore individual ones.
+            SettingsCard(title: "Mac Store/Other Apps", systemImage: "app.badge") {
+                // Phrased as "check these apps" rather than "Homebrew only", so
+                // that on means shown.
+                Toggle(isOn: Binding(get: { !appUpdates.homebrewOnly },
+                                     set: { appUpdates.homebrewOnly = !$0 })) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Check apps from outside Homebrew")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("Show App Store and directly downloaded apps in the sidebar and count their updates. Turn this off to see Homebrew only.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .toggleStyle(.switch)
+                .tint(Color(red: 0.20, green: 0.55, blue: 0.34))
+                .onChange(of: appUpdates.homebrewOnly) { _, only in
+                    if !only { Task { await appData.refreshAppUpdates() } }
+                }
+
+                if !appUpdates.homebrewOnly {
+                    Divider()
+                    ignoreList
                 }
             }
 
@@ -585,6 +656,7 @@ private struct GeneralAndUpdatesSettingsTab: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch)
                 .tint(Color(red: 0.20, green: 0.55, blue: 0.34))
@@ -617,6 +689,7 @@ private struct GeneralAndUpdatesSettingsTab: View {
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .toggleStyle(.switch)
                     .tint(Color(red: 0.20, green: 0.55, blue: 0.34))
@@ -644,6 +717,12 @@ private struct GeneralAndUpdatesSettingsTab: View {
         .onAppear {
             startup.refreshFromSystem()
             refreshSystemAccess()
+            Task { await BackgroundRefreshCoordinator.shared.refreshDockBadgePermission() }
+        }
+        // Coming back from System Settings: clear the Dock count notice if the
+        // user just fixed it there.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await BackgroundRefreshCoordinator.shared.refreshDockBadgePermission() }
         }
     }
 
@@ -658,6 +737,50 @@ private struct GeneralAndUpdatesSettingsTab: View {
         case 1:  return "Every hour"
         case 24: return "Once a day"
         default: return "Every \(hours) hours"
+        }
+    }
+
+    // The Ignore List: apps whose updates are neither listed nor counted.
+    private var ignoreList: some View {
+        let ignored = appUpdates.ignoredApps()
+        // One entry per app, even when two copies are installed.
+        let addable = Dictionary(appUpdates.allApps.map { ($0.bundleID, $0.appName) },
+                                 uniquingKeysWith: { first, _ in first })
+            .filter { !appUpdates.isIgnored($0.key) }
+            .sorted { $0.value.localizedCaseInsensitiveCompare($1.value) == .orderedAscending }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Ignore List")
+                        .font(.system(size: 13, weight: .medium))
+                    Text("Updates for these apps aren\u{2019}t listed, counted, or notified about. To hold back a Homebrew package, use Park instead.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Menu("Add App") {
+                    ForEach(addable, id: \.key) { app in
+                        Button(app.value) { appUpdates.ignore(bundleID: app.key, appName: app.value) }
+                    }
+                }
+                .fixedSize()
+                .disabled(addable.isEmpty)
+            }
+            if ignored.isEmpty {
+                Text("No apps are ignored.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(ignored) { app in
+                HStack {
+                    Text(app.appName)
+                        .font(.system(size: 12))
+                    Spacer()
+                    Button("Stop Ignoring") { appUpdates.stopIgnoring(app.bundleID) }
+                        .controlSize(.small)
+                }
+            }
         }
     }
 
@@ -857,6 +980,39 @@ private struct GeneralAndUpdatesSettingsTab: View {
             .tracking(0.6)
             .padding(.leading, 2)
             .padding(.top, 2)
+    }
+
+    // Shown only while macOS is hiding the Dock count (see
+    // BackgroundRefreshCoordinator.refreshDockBadgePermission).
+    private var dockBadgeBlockedRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(.orange)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("macOS is hiding the Dock count")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("In System Settings \u{25B8} Notifications \u{25B8} ForgedBrew, allow notifications and turn on the app icon badge.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer()
+
+            Button("Open Notification Settings") {
+                let id = Bundle.main.bundleIdentifier ?? ""
+                if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            .controlSize(.small)
+            .buttonStyle(.borderedProminent)
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator, lineWidth: 0.5))
     }
 
     // Startup permissions status + jump to System Settings, mirroring the Full

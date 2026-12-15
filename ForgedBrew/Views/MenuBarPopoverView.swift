@@ -47,6 +47,7 @@ struct MenuBarPopoverView: View {
     // @Observable, so reading its properties in `body` still registers for
     // observation and the rows stay live.
     private var appUpdates: AppUpdateService { .shared }
+    private var dismissedWarnings: DismissedHealthWarnings { .shared }
 
     // Which section is open, or nil for none. Accordion rather than independent
     // toggles: with several sections expanded the popover grows past the useful
@@ -224,11 +225,11 @@ struct MenuBarPopoverView: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         } else {
-                            // Honest count: every finding brew doctor reported,
-                            // named. Most Macs carry a couple of benign warnings
-                            // — we say what they are rather than hiding them or
-                            // second-guessing which ones matter.
-                            ForEach(report.findings) { finding in
+                            // Every finding brew doctor reported, named, except
+                            // the ones the user has dismissed. We don't
+                            // second-guess which ones matter; they can.
+                            let dismissed = dismissedWarnings.dismissed(in: report)
+                            ForEach(dismissedWarnings.active(in: report)) { finding in
                                 HStack(alignment: .top, spacing: 6) {
                                     Image(systemName: "exclamationmark.triangle.fill")
                                         .font(.system(size: 9))
@@ -237,6 +238,23 @@ struct MenuBarPopoverView: View {
                                     Text(MaintenanceView.doctorIssueLabel(for: finding))
                                         .font(.system(size: 11))
                                         .fixedSize(horizontal: false, vertical: true)
+                                    if finding.isDismissible {
+                                        Spacer(minLength: 6)
+                                        Button("Dismiss") { dismissedWarnings.dismiss(finding) }
+                                            .font(.system(size: 11, weight: .medium))
+                                            .buttonStyle(MenuBarTextButtonStyle())
+                                    }
+                                }
+                            }
+                            if !dismissed.isEmpty {
+                                HStack(spacing: 6) {
+                                    Text("\(dismissed.count) dismissed")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: 6)
+                                    Button("Restore") { dismissedWarnings.restore(dismissed) }
+                                        .font(.system(size: 11, weight: .medium))
+                                        .buttonStyle(MenuBarTextButtonStyle())
                                 }
                             }
                             if report.systemReady {
@@ -290,7 +308,10 @@ struct MenuBarPopoverView: View {
         if report.isClean {
             return ("checkmark.circle.fill", ActionColors.installed, "Homebrew is healthy")
         }
-        let n = report.findings.count
+        let n = dismissedWarnings.active(in: report).count
+        if n == 0 {
+            return ("checkmark.circle.fill", ActionColors.installed, "No new issues")
+        }
         return ("exclamationmark.triangle.fill", ActionColors.update,
                 "\(n) issue\(n == 1 ? "" : "s") found")
     }

@@ -1161,10 +1161,7 @@ func brewVersion() async throws -> String {
     // Every app bundle the SECURITY SCAN should audit: all Homebrew casks PLUS
     // every other installed app across the user's enabled folders (/Applications,
     // ~/Applications, and any custom folders added in Settings), de-duped by
-    // resolved path. Unlike the Trust/Gatekeeper scan — which is intentionally
-    // cask-scoped because it's about the Sept 1, 2026 Homebrew cask-quarantine
-    // change — the Security Scan's codesign/spctl checks apply to ANY app, so the
-    // user gets a signature/notarization/Gatekeeper verdict for every installed
+    // resolved path. The codesign/spctl checks apply to ANY app, so the user gets a signature/notarization/Gatekeeper verdict for every installed
     // app (including ForgedBrew itself), not just casks. Non-cask apps use their
     // resolved bundle path as a unique internal token; the row always displays the
     // app name, never the token (see AppSecurityResult).
@@ -1352,195 +1349,6 @@ func brewVersion() async throws -> String {
             index += batchSize
         }
         return SecurityScanReport(results: results, scannedAt: Date())
-    }
-
-    // MARK: - Trust Maintenance (upcoming Homebrew change)
-    //
-    // Proactively finds installed cask apps that macOS Gatekeeper would REJECT
-    // today. These are the apps at risk from Homebrew dropping its cask
-    // quarantine workaround (Homebrew/brew#20755): once Homebrew stops clearing
-    // the "downloaded from the internet" flag for casks (support ends Sept 1,
-    // 2026 for casks that fail Gatekeeper), an app Gatekeeper won't accept on
-    // its own will hit the "can't be opened" wall on install/upgrade.
-    //
-    // We reuse the exact same local checks as the Security Scan — `spctl
-    // --assess` is precisely what Gatekeeper runs at launch — and keep only the
-    // apps that would actually break: Gatekeeper rejects them AND they are not
-    // Apple system binaries (those never break) AND the scan itself succeeded
-    // (a scan error is surfaced by the Security Scan, not treated as a trust
-    // risk here). The remedy is `xattr -d com.apple.quarantine` via
-    // removeQuarantine(at:), applied only to apps the user chooses to trust.
-    func scanGatekeeperRisks() async -> GatekeeperRiskScanResult {
-        let report = await scanAllInstalledCasks()
-
-        // First pass: narrow to apps Gatekeeper would reject, excluding Apple
-        // system binaries (never at risk) and any app whose scan errored
-        // (surfaced by the Security Scan, not a trust decision here).
-        let rejected = report.results.filter { r in
-            r.scanError == nil && !r.isAppleSystem && !r.gatekeeperAccepted
-        }
-
-        // Second pass: build a GatekeeperRisk for EVERY rejected app. We no
-        // longer drop apps that lack the com.apple.quarantine flag — those are
-        // still genuinely at risk on Sept 1 (Gatekeeper rejects them), the local
-        // Trust action just can't help yet. Instead we record `isQuarantined`
-        // per app so the UI can split them into:
-        //   • actionable  — flag present, Trust button clears it now
-        //   • watch-only  — no flag to clear, shown as an informational risk
-        // We still probe the flag concurrently for speed.
-        let risks = await withTaskGroup(of: GatekeeperRisk.self) { group in
-            for r in rejected {
-                group.addTask {
-                    let quarantined = await self.isQuarantined(path: r.appPath)
-                    let reason = GatekeeperRiskReason.describe(
-                        codesignValid: r.codesignValid,
-                        teamIdentifier: r.teamIdentifier,
-                        notarized: r.notarized,
-                        signingAuthority: r.signingAuthority
-                    )
-                    let failed = GatekeeperRiskReason.failingChecks(
-                        codesignValid: r.codesignValid,
-                        teamIdentifier: r.teamIdentifier,
-                        notarized: r.notarized,
-                        signingAuthority: r.signingAuthority
-                    )
-                    return GatekeeperRisk(
-                        token: r.token,
-                        appName: r.appName,
-                        appPath: r.appPath,
-                        reason: reason,
-                        failedChecks: failed,
-                        signingAuthority: r.signingAuthority,
-                        isQuarantined: quarantined
-                    )
-                }
-            }
-            var found: [GatekeeperRisk] = []
-            for await risk in group {
-                found.append(risk)
-            }
-            return found
-        }
-
-        // Sort alphabetically by app name. Done as its own statement (not chained
-        // onto the withTaskGroup expression) so the compiler resolves the
-        // closure-predicate sorted(by:) overload rather than the SortComparator one.
-        let sortedRisks = risks.sorted {
-            $0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending
-        }
-
-        return GatekeeperRiskScanResult(risks: sortedRisks, scannedAt: Date())
-    }
-
-    // Progress-reporting variant of scanGatekeeperRisks, used by the Trust
-    // Maintenance sheet so it can show a live "Scanning X of N…" bar with the
-    // name of the app currently being checked. Same logic and result as the
-    // batch version above, but it walks the installed apps one-by-one and calls
-    // `onProgress(scanned, total, currentAppName)` before each check. The
-    // callback is invoked on the main actor so the caller can update @Observable
-    // UI state directly. A Gatekeeper assessment per app is the slow part, which
-    // is why this can take a few minutes on a large install.
-    func scanGatekeeperRisks(
-        onProgress: @MainActor @Sendable (_ scanned: Int, _ total: Int, _ currentApp: String) -> Void
-    ) async -> GatekeeperRiskScanResult {
-        let bundles = (try? await installedCaskAppBundles()) ?? []
-        let total = bundles.count
-        guard total > 0 else {
-            return GatekeeperRiskScanResult(risks: [], scannedAt: Date())
-        }
-
-        // Stable, predictable order so the progress display advances sensibly.
-        let ordered = bundles.sorted { $0.token < $1.token }
-
-        var found: [GatekeeperRisk] = []
-        var scanned = 0
-        for bundle in ordered {
-            let name = ((bundle.appPath as NSString).lastPathComponent as NSString)
-                .deletingPathExtension
-            await onProgress(scanned, total, name)
-
-            let r = await scanAppSecurity(token: bundle.token, appPath: bundle.appPath)
-            // Same filter as the batch scan: keep every app Gatekeeper would
-            // reject, that isn't an Apple system binary and whose scan
-            // succeeded. We no longer require the quarantine flag here — a
-            // rejected app with no flag is still at risk on Sept 1, so we list
-            // it and record `isQuarantined` for the UI to split actionable vs.
-            // watch-only rows.
-            if r.scanError == nil, !r.isAppleSystem, !r.gatekeeperAccepted {
-                let quarantined = await isQuarantined(path: r.appPath)
-                let reason = GatekeeperRiskReason.describe(
-                    codesignValid: r.codesignValid,
-                    teamIdentifier: r.teamIdentifier,
-                    notarized: r.notarized,
-                    signingAuthority: r.signingAuthority
-                )
-                let failed = GatekeeperRiskReason.failingChecks(
-                    codesignValid: r.codesignValid,
-                    teamIdentifier: r.teamIdentifier,
-                    notarized: r.notarized,
-                    signingAuthority: r.signingAuthority
-                )
-                found.append(GatekeeperRisk(
-                    token: r.token,
-                    appName: r.appName,
-                    appPath: r.appPath,
-                    reason: reason,
-                    failedChecks: failed,
-                    signingAuthority: r.signingAuthority,
-                    isQuarantined: quarantined
-                ))
-            }
-            scanned += 1
-        }
-        // Final tick so the bar reads N of N before results render.
-        await onProgress(scanned, total, "")
-
-        let sortedRisks = found.sorted {
-            $0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending
-        }
-        return GatekeeperRiskScanResult(risks: sortedRisks, scannedAt: Date())
-    }
-    // Single-cask trust check for the detail view. Finds the installed app
-    // bundle for one token and returns a GatekeeperRisk if — and only if — the
-    // app both fails Gatekeeper AND still carries the com.apple.quarantine flag
-    // (the same condition scanGatekeeperRisks uses). Returns nil when the cask
-    // is not installed, has no app bundle, is an Apple system binary, passes
-    // Gatekeeper, or carries no quarantine flag — i.e. nothing for the user to
-    // act on. Lets the detail view surface a "this app may not open" banner with
-    // a one-tap fix at the exact moment the user is looking at the app.
-    func gatekeeperRisk(forToken token: String) async -> GatekeeperRisk? {
-        let bundles = (try? await installedCaskAppBundles()) ?? []
-        guard let bundle = bundles.first(where: { $0.token == token }) else { return nil }
-
-        let r = await scanAppSecurity(token: bundle.token, appPath: bundle.appPath)
-        guard r.scanError == nil, !r.isAppleSystem, !r.gatekeeperAccepted else { return nil }
-        // The detail-view banner offers a one-tap fix, which only does something
-        // when there's a quarantine flag to clear — so this single-cask probe
-        // still requires the flag (unlike the full Trust Maintenance scan, which
-        // also surfaces watch-only risks). No flag → nothing to act on here.
-        guard await isQuarantined(path: bundle.appPath) else { return nil }
-
-        let reason = GatekeeperRiskReason.describe(
-            codesignValid: r.codesignValid,
-            teamIdentifier: r.teamIdentifier,
-            notarized: r.notarized,
-            signingAuthority: r.signingAuthority
-        )
-        let failed = GatekeeperRiskReason.failingChecks(
-            codesignValid: r.codesignValid,
-            teamIdentifier: r.teamIdentifier,
-            notarized: r.notarized,
-            signingAuthority: r.signingAuthority
-        )
-        return GatekeeperRisk(
-            token: r.token,
-            appName: r.appName,
-            appPath: r.appPath,
-            reason: reason,
-            failedChecks: failed,
-            signingAuthority: r.signingAuthority,
-            isQuarantined: true
-        )
     }
 
     // MARK: - Layer 2: CVE / Vulnerability scan (OSV.dev)
@@ -1921,6 +1729,26 @@ func brewVersion() async throws -> String {
         // cards) plus a short, plain-language explanation in `detail`. Empty for
         // every other kind of finding, which keeps using `title` + `detail`.
         var untrustedTaps: [UntrustedTap] = []
+        // False when this isn't a warning at all but brew doctor failing to run
+        // or to be understood. Homebrew gives no severity to go on: it exits
+        // non-zero, and withholds "ready to brew", for even the most harmless
+        // warning.
+        var isDismissible: Bool = true
+
+        // Identifies this exact warning across runs (id is per-run). Leaves out
+        // the "This is a Tier 2 configuration" footer, which brew prints after
+        // the last warning and so lands on whichever one happens to be last.
+        // Untrusted taps are identified by the tap names, since `detail` there
+        // is our own fixed explanation.
+        var fingerprint: String {
+            if !untrustedTaps.isEmpty {
+                return "untrusted-taps\n" + untrustedTaps.map(\.name).sorted().joined(separator: "\n")
+            }
+            let body = detail.components(separatedBy: "\n").prefix {
+                !($0.hasPrefix("This is a") && $0.contains("configuration:"))
+            }
+            return ([title] + body).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
     }
 
     // One Homebrew tap that brew no longer trusts by default. We enrich the bare
@@ -1966,7 +1794,8 @@ func brewVersion() async throws -> String {
         } catch {
             return DoctorReport(isClean: false,
                                 findings: [DoctorFinding(title: "Could not run brew doctor",
-                                                         detail: error.localizedDescription)])
+                                                         detail: error.localizedDescription,
+                                                         isDismissible: false)])
         }
 
         // NOTE: brew doctor can print BOTH "Warning:" blocks AND a closing
@@ -2072,7 +1901,8 @@ func brewVersion() async throws -> String {
                     title: "brew doctor reported issues",
                     detail: trimmed.isEmpty
                         ? "brew doctor exited with status \(exitStatus) but produced no readable output."
-                        : trimmed
+                        : trimmed,
+                    isDismissible: false
                 )]
             )
         }

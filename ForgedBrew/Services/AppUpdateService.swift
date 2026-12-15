@@ -23,7 +23,25 @@ import AppKit
 @Observable
 final class AppUpdateService {
     static let shared = AppUpdateService()
-    private init() { loadParked() }
+    private init() {
+        loadParked()
+        homebrewOnly = UserDefaults.standard.bool(forKey: Self.homebrewOnlyKey)
+    }
+
+    // "Check apps from outside Homebrew" is OFF: no scanning of App Store / directly
+    // downloaded apps at all, for people who track those with another tool.
+    static let homebrewOnlyKey = "forgedbrewHomebrewAppsOnly"
+    var homebrewOnly = false {
+        didSet {
+            guard homebrewOnly != oldValue else { return }
+            UserDefaults.standard.set(homebrewOnly, forKey: Self.homebrewOnlyKey)
+            if homebrewOnly {
+                updates = []
+                allApps = []
+                hasScannedOnce = false
+            }
+        }
+    }
 
     // Detected available updates for non-parked apps, newest-scan wins.
     var updates: [AppUpdate] = []
@@ -87,8 +105,8 @@ final class AppUpdateService {
 
     // MARK: - Public API
 
-    // The current list of updates with parked apps removed, sorted by name.
-    // The view binds to this so parking an app immediately drops it from view.
+    // The current list of updates with ignored apps removed, sorted by name.
+    // The views and badges bind to this, so ignoring an app drops it everywhere.
     func visibleUpdates() -> [AppUpdate] {
         updates
             .filter { parked[$0.bundleID] == nil }
@@ -128,9 +146,8 @@ final class AppUpdateService {
         return visibleUpdates(category: category)
     }
 
-    // Parked records joined with their (possibly newer) available version, for
-    // the App Updates "Parked" affordance. Sorted by name.
-    func parkedList() -> [ParkedAppUpdate] {
+    // The Ignore List, sorted by name.
+    func ignoredApps() -> [ParkedAppUpdate] {
         parked.values.sorted { $0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending }
     }
 
@@ -145,7 +162,7 @@ final class AppUpdateService {
         // flips isScanning back to false while the first is still working —
         // which is part of why "rescan across the board" looked stuck after a
         // while (Bug 4). Coalesce to a single in-flight scan.
-        guard !isScanning else { return }
+        guard !homebrewOnly, !isScanning else { return }
         isScanning = true
         // Guarantee the flag clears even if this scan is cancelled or an awaited
         // step throws, so the Rescan button never gets stuck disabled.
@@ -188,6 +205,8 @@ final class AppUpdateService {
             }
         }
 
+        // Switched to Homebrew-only while we were probing: drop the results.
+        guard !homebrewOnly else { return }
         self.updates = found
         // Build the full installed-app inventory (both categories) so the
         // screen can show every app, not only the ones with updates. We map
@@ -224,6 +243,7 @@ final class AppUpdateService {
             }
         }
 
+        guard !homebrewOnly else { return }
         var inventory: [InstalledApp] = []
         for bundle in bundles {
             if managedAppPaths.contains(bundle.path) { continue }
@@ -269,62 +289,31 @@ final class AppUpdateService {
         // isScanning is cleared by the defer at the top of this method.
     }
 
-    // MARK: - Park / Unpark (UserDefaults-backed)
+    // MARK: - Ignored apps (UserDefaults-backed)
     //
-    // DORMANT (2026-07): app-level parking is currently unwired — the Park control
-    // was removed when the Mac Store/Other Apps screens became awareness-only (see
-    // the topgrade dormant note in AppDataService). No UI creates new app-parks
-    // today; this model + the Parked sidebar's app subsection are retained to
-    // revisit alongside a better topgrade integration. NOTE: Homebrew package
-    // parking is a SEPARATE system (AppDataService / UpdatesView) and stays fully
-    // active — this note is only about non-Homebrew app parking.
+    // "Ignore Updates" on the Mac Store/Other Apps screens, managed from the
+    // Ignore List in Settings. Stored as indefinite ParkedAppUpdate records —
+    // the format this service already persisted — so any hold made before app
+    // parking was dropped (July 2026) shows up in the Ignore List too. Homebrew package
+    // parking is a SEPARATE system (AppDataService / UpdatesView).
 
-    func isParked(_ bundleID: String) -> Bool { parked[bundleID] != nil }
+    func isIgnored(_ bundleID: String) -> Bool { parked[bundleID] != nil }
 
-    // Park an app update. `availableVersion` is recorded so .untilNextVersion can
-    // detect a genuinely newer release later.
-    func park(_ update: AppUpdate, parkType: ParkType, duration: ParkDuration? = nil) {
-        clearUpdateError(bundleID: update.bundleID)
-        let expiresAt: Date?
-        if parkType == .duration, let duration {
-            expiresAt = Date().addingTimeInterval(duration.seconds)
-        } else {
-            expiresAt = nil
-        }
-        parked[update.bundleID] = ParkedAppUpdate(
-            bundleID: update.bundleID,
-            appName: update.appName,
-            parkType: parkType,
-            parkedAt: Date(),
-            parkedVersion: update.availableVersion ?? update.installedVersion,
-            expiresAt: expiresAt
-        )
-        persistParked()
-    }
-
-    func unpark(_ bundleID: String) {
-        parked[bundleID] = nil
-        persistParked()
-    }
-
-    // Re-park an existing record under a new hold type (used by the Parked
-    // affordance's "change how long" control). Keeps appName / parkedVersion.
-    func changePark(bundleID: String, parkType: ParkType, duration: ParkDuration? = nil) {
-        guard let existing = parked[bundleID] else { return }
-        let expiresAt: Date?
-        if parkType == .duration, let duration {
-            expiresAt = Date().addingTimeInterval(duration.seconds)
-        } else {
-            expiresAt = nil
-        }
+    func ignore(bundleID: String, appName: String) {
+        clearUpdateError(bundleID: bundleID)
         parked[bundleID] = ParkedAppUpdate(
-            bundleID: existing.bundleID,
-            appName: existing.appName,
-            parkType: parkType,
-            parkedAt: existing.parkedAt,
-            parkedVersion: existing.parkedVersion,
-            expiresAt: expiresAt
+            bundleID: bundleID,
+            appName: appName,
+            parkType: .indefinite,
+            parkedAt: Date(),
+            parkedVersion: nil,
+            expiresAt: nil
         )
+        persistParked()
+    }
+
+    func stopIgnoring(_ bundleID: String) {
+        parked[bundleID] = nil
         persistParked()
     }
 

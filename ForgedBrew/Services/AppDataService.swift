@@ -859,6 +859,7 @@ final class AppDataService {
     // Mirrors AppUpdatesView.rescan() but lives here so launch + global rescan
     // can drive it without the view being on screen.
     func refreshAppUpdates() async {
+        guard !AppUpdateService.shared.homebrewOnly else { return }
         let managed = (try? await cli.installedCaskAppBundles()) ?? []
         let managedPaths = Set(managed.map {
             URL(fileURLWithPath: $0.appPath).resolvingSymlinksInPath().path
@@ -1351,6 +1352,19 @@ final class AppDataService {
         installedPackages.filter { $0.isOutdated && !isParked($0) }
     }
 
+    // The number on the Dock and menu bar icons: every update the user can act
+    // on — Homebrew packages (minus parked) plus Mac/other apps (minus ignored).
+    var availableUpdateCount: Int {
+        outdatedExcludingParked().count + AppUpdateService.shared.visibleUpdates().count
+    }
+
+    // The identities behind that count, so the background check can spot new
+    // arrivals. (Two copies of one app share an identity but count twice.)
+    var availableUpdateIDs: Set<String> {
+        Set(outdatedExcludingParked().map(\.id))
+            .union(AppUpdateService.shared.visibleUpdates().map { "app:\($0.id)" })
+    }
+
     // Checks if cask data is stale (TTL: 6 hours). If stale:
     //   1. Sets isLoadingCasks = true
     //   2. Fetches from BrewAPIService.fetchAllCasks()
@@ -1389,15 +1403,13 @@ final class AppDataService {
                     if let newETag = result.etag {
                         try? await db.setMetadata(key: "etag_casks", value: newETag)
                     }
-                    fetchedCasks = fresh
-                } else {
-                    // 304 Not Modified — reuse what's already in the DB.
-                    fetchedCasks = try await db.fetchAllCasks()
                 }
+                // else 304 Not Modified — the DB rows are already current.
                 try await db.updateRefreshTimestamp(key: "casks")
-            } else {
-                fetchedCasks = try await db.fetchAllCasks()
             }
+            // Always read through the DB so deprecated/disabled casks are
+            // filtered out the same way on every path.
+            fetchedCasks = try await db.fetchAllCasks()
 
             casks = fetchedCasks
             recomputeCategoryCounts()

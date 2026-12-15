@@ -361,12 +361,10 @@ struct SidebarView: View {
     // upgrade — parked packages are excluded (they're held out of the Updates
     // list and Update All).
     var outdatedCount: Int { appData.outdatedExcludingParked().count }
-    // Total parked items, matching what the Parked screen shows: parked
-    // Homebrew packages PLUS parked Mac App Store / Other (non-Homebrew) app
-    // updates, which live in a separate service.
-    var parkedCount: Int { appData.parkedRecords.count + AppUpdateService.shared.parkedList().count }
+    // Parked Homebrew packages. (Ignored Mac/other apps are in Settings.)
+    var parkedCount: Int { appData.parkedRecords.count }
     // App Updates badge counts non-Homebrew apps (App Store / Sparkle / GitHub)
-    // with a newer version available, excluding ones the user has parked. Reads
+    // with a newer version available, excluding ones the user ignores. Reads
     // the shared AppUpdateService so the badge updates after a scan.
     var appUpdateCount: Int { AppUpdateService.shared.visibleUpdates().count }
     // Total non-Homebrew apps (Mac Store + other) discovered on this Mac,
@@ -433,14 +431,18 @@ struct SidebarView: View {
                 NavRow(icon: "arrow.up.circle", label: "Homebrew Updates", badge: outdatedCount > 0 ? outdatedCount : nil, iconColor: Color(red: 0.20, green: 0.45, blue: 0.72))
                     .padding(.leading, 16)
                     .tag(SidebarItem.updates)
-                NavRow(icon: "app.badge", label: "Mac Store/Other Apps", badge: nil, total: macOtherTotal, iconColor: Color(red: 0.22, green: 0.56, blue: 0.66))
-                    .tag(SidebarItem.appUpdates)
-                // Indented child of the Mac Store/Other Apps row, mirroring the
-                // Homebrew Installed/Updates pairing above. Badge counts only
-                // apps with an update available and not parked.
-                NavRow(icon: "arrow.up.circle", label: "Mac Store/Other Apps Updates", badge: appUpdateCount > 0 ? appUpdateCount : nil, iconColor: Color(red: 0.22, green: 0.56, blue: 0.66))
-                    .padding(.leading, 16)
-                    .tag(SidebarItem.appUpdatesOnly)
+                // Both Mac Store/Other Apps rows go away when the user has turned
+                // off "Check apps from outside Homebrew": nothing is scanned to fill them.
+                if !AppUpdateService.shared.homebrewOnly {
+                    NavRow(icon: "app.badge", label: "Mac Store/Other Apps", badge: nil, total: macOtherTotal, iconColor: Color(red: 0.22, green: 0.56, blue: 0.66))
+                        .tag(SidebarItem.appUpdates)
+                    // Indented child of the Mac Store/Other Apps row, mirroring the
+                    // Homebrew Installed/Updates pairing above. Badge counts only
+                    // apps with an update available and not ignored.
+                    NavRow(icon: "arrow.up.circle", label: "Mac Store/Other Apps Updates", badge: appUpdateCount > 0 ? appUpdateCount : nil, iconColor: Color(red: 0.22, green: 0.56, blue: 0.66))
+                        .padding(.leading, 16)
+                        .tag(SidebarItem.appUpdatesOnly)
+                }
                 NavRow(icon: "shippingbox", label: "Taps", badge: nil, total: tapCount, iconColor: Color(red: 0.74, green: 0.48, blue: 0.22))
                     .tag(SidebarItem.taps)
             }
@@ -473,6 +475,12 @@ struct SidebarView: View {
             BottomStatusBar()
         }
         .navigationTitle("ForgedBrew")
+        .onChange(of: AppUpdateService.shared.homebrewOnly) { _, only in
+            // Don't leave the window on a screen whose row just disappeared.
+            if only, selection == .appUpdates || selection == .appUpdatesOnly {
+                selection = .installed
+            }
+        }
     }
 }
 

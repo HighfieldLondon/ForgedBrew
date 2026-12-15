@@ -96,6 +96,8 @@ final class StartupSettings {
     static let keepInDockKey = "forgedbrewKeepInDock"
     static let showInMenuBarKey = "forgedbrewShowInMenuBar"
     static let menuBarIconStyleKey = "forgedbrewMenuBarIconStyle"
+    static let showDockBadgeKey = "forgedbrewShowDockBadge"
+    static let showMenuBarBadgeKey = "forgedbrewShowMenuBarBadge"
     // Background update-check preferences (see BackgroundRefreshCoordinator).
     static let backgroundRefreshEnabledKey = "forgedbrewBackgroundRefreshEnabled"
     static let backgroundRefreshHoursKey = "forgedbrewBackgroundRefreshHours"
@@ -132,6 +134,27 @@ final class StartupSettings {
         didSet {
             guard menuBarIconStyle != oldValue else { return }
             UserDefaults.standard.set(menuBarIconStyle.rawValue, forKey: Self.menuBarIconStyleKey)
+            applyStatusItemBadge(lastUpdateCount)
+        }
+    }
+
+    // Whether the update count is drawn on each icon. Purely cosmetic: checks
+    // and notifications carry on regardless.
+    var showDockBadge: Bool = true {
+        didSet {
+            guard showDockBadge != oldValue else { return }
+            UserDefaults.standard.set(showDockBadge, forKey: Self.showDockBadgeKey)
+            applyDockBadge(lastUpdateCount)
+        }
+    }
+    // True when macOS is hiding the Dock count because of ForgedBrew's
+    // notification settings. Kept current by BackgroundRefreshCoordinator.
+    var isDockBadgeBlocked = false
+
+    var showMenuBarBadge: Bool = true {
+        didSet {
+            guard showMenuBarBadge != oldValue else { return }
+            UserDefaults.standard.set(showMenuBarBadge, forKey: Self.showMenuBarBadgeKey)
             applyStatusItemBadge(lastUpdateCount)
         }
     }
@@ -311,6 +334,9 @@ final class StartupSettings {
         // stored value isn't a style we still ship — never trust the raw string.
         menuBarIconStyle = (UserDefaults.standard.object(forKey: Self.menuBarIconStyleKey) as? String)
             .flatMap(MenuBarIconStyle.init(rawValue:)) ?? .amber
+        // Also before showInMenuBar, for the same reason as the colour.
+        showMenuBarBadge = UserDefaults.standard.object(forKey: Self.showMenuBarBadgeKey) as? Bool ?? true
+        showDockBadge = UserDefaults.standard.object(forKey: Self.showDockBadgeKey) as? Bool ?? true
         showInMenuBar = UserDefaults.standard.object(forKey: Self.showInMenuBarKey) as? Bool ?? false
         backgroundRefreshEnabled = UserDefaults.standard.object(forKey: Self.backgroundRefreshEnabledKey) as? Bool ?? true
         let savedHours = UserDefaults.standard.object(forKey: Self.backgroundRefreshHoursKey) as? Int
@@ -606,7 +632,13 @@ final class StartupSettings {
     // removes the badge. Harmless when there's no Dock icon (the tile is just
     // not shown), and it's re-stamped whenever a Dock icon (re)appears.
     private func applyDockBadge(_ count: Int) {
-        NSApp.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+        // NSApp? — this can run from init, via showDockBadge's didSet.
+        guard let tile = NSApp?.dockTile else { return }
+        // Clear first: AppKit ignores a label equal to the current one, so a
+        // count set while there was no Dock icon would never reach the icon
+        // that appears later.
+        tile.badgeLabel = nil
+        if showDockBadge && count > 0 { tile.badgeLabel = "\(count)" }
     }
 
     // MARK: - Menu bar extra
@@ -655,7 +687,7 @@ final class StartupSettings {
             // the count inside it — drawn here rather than as separate title text
             // so the number sits ON a colored capsule and reads clearly in both
             // light and dark menu bars.
-            button.image = Self.makeStatusItemImage(count: lastUpdateCount, style: menuBarIconStyle)
+            button.image = Self.makeStatusItemImage(count: showMenuBarBadge ? lastUpdateCount : 0, style: menuBarIconStyle)
             button.imagePosition = .imageOnly
             button.title = ""
             button.attributedTitle = NSAttributedString(string: "")
@@ -793,7 +825,7 @@ final class StartupSettings {
         // Re-compose the icon image with (or without) the capsule badge. The
         // count is drawn INSIDE a red capsule overlaid on the mug, so there's no
         // separate title text to clear — but we keep the title empty defensively.
-        button.image = Self.makeStatusItemImage(count: count, style: menuBarIconStyle)
+        button.image = Self.makeStatusItemImage(count: showMenuBarBadge ? count : 0, style: menuBarIconStyle)
         button.imagePosition = .imageOnly
         button.attributedTitle = NSAttributedString(string: "")
         button.title = ""

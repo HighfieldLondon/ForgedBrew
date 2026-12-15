@@ -9,7 +9,7 @@
 //      of the screen's asynchronously-probed state: the brew-doctor report,
 //      cache sizes, Homebrew's own version, plus the results of every on-demand
 //      scan (orphans, duplicates, disk footprint, quarantine, adopt candidates,
-//      local security scan, network CVE scan, and the Gatekeeper "trust" scan).
+//      local security scan and network CVE scan).
 //      Each probe is best-effort and degrades to a neutral state on failure;
 //      none of them throws into the UI. The scans share a few recurring
 //      patterns worth knowing before reading the methods:
@@ -542,26 +542,6 @@ func loadFDAStatus() async {
         await loadOrphans(cli: cli)
     }
 
-    // Trust Management Screening (upcoming Homebrew change) state. Every installed cask
-    // app that macOS Gatekeeper rejects today — these are at risk after Sept 1,
-    // 2026, when Homebrew stops working around Gatekeeper for casks and drops
-    // those that fail it. Includes apps with no quarantine flag (still at risk,
-    // just no local action yet); the sheet splits actionable vs. watch-only.
-    var gatekeeperRiskResult: GatekeeperRiskScanResult = .empty
-    var trustScanning = false
-    var trustHasScanned = false
-    // Live progress for the trust scan: how many apps checked out of the total,
-    // and the name of the app currently being assessed. Drives the sheet's
-    // "Scanning X of N…" bar (same pattern as the Security Scan).
-    var trustScannedCount = 0
-    var trustTotalCount = 0
-    var trustCurrentApp: String? = nil
-    // Bundle paths with a trust action (xattr -d) in flight.
-    var trustingPaths = Set<String>()
-    // Per-app last-trust error, keyed by bundle path, so a row can show exactly
-    // why clearing the quarantine flag failed.
-    var trustErrors: [String: String] = [:]
-
     // How long a completed scan stays "fresh". While fresh, reopening a scan
     // screen shows the saved results instead of auto-re-running. Re-scan always
     // overrides this.
@@ -579,78 +559,6 @@ func loadFDAStatus() async {
             && securityScannedAt.timeIntervalSinceNow > -Self.scanFreshness
             && securityScannedAt <= Date()
     }
-    // True when the last Trust scan finished within the freshness window. The
-    // Trust scan stores its own timestamp on the result struct rather than a
-    // separate property, so we read it from there. Same future-date guard as
-    // above: a future timestamp is treated as stale so a rescan runs.
-    var trustIsFresh: Bool {
-        trustHasScanned
-            && gatekeeperRiskResult.scannedAt.timeIntervalSinceNow > -Self.scanFreshness
-            && gatekeeperRiskResult.scannedAt <= Date()
-    }
-
-    // Scans installed cask apps and keeps only the ones Gatekeeper would reject
-    // today — the apps at risk from the upcoming Homebrew cask-quarantine change.
-    // `force: true` (the Re-scan button, and the post-trustApp re-scan) bypasses
-    // the freshness gate; otherwise a fresh saved result is reused as-is.
-    func loadGatekeeperRisks(cli: BrewCLIService, force: Bool = false) async {
-        // Re-entrancy guard. Several paths can ask for a scan (the Review
-        // button, Re-scan, and trustApp re-scans when done).
-        // Without this, overlapping Tasks each reset the counter to 0 and start
-        // a fresh pass, so the progress bar appears to climb, snap back, climb
-        // higher, snap back, etc. Bail out if a scan is already running.
-        guard !trustScanning else { return }
-        if !force && trustIsFresh { return }            // reuse saved results (new)
-        trustScanning = true
-        trustScannedCount = 0
-        trustTotalCount = 0
-        trustCurrentApp = nil
-        // GUARANTEE the scanning flag is cleared on EVERY exit path — including
-        // when this Task is cancelled mid-scan (e.g. the sheet is dismissed
-        // while "Scanning…" is showing). Previously the `trustScanning = false`
-        // line lived after the await, so a cancellation skipped it and left the
-        // flag stuck true forever; the re-entrancy guard above then turned every
-        // later Re-scan into a silent no-op that just spun on "Scanning…". The
-        // defer runs even on cancellation, so the scan can always be re-run.
-        defer {
-            trustScanning = false
-            trustCurrentApp = nil
-        }
-        // Walk apps one-by-one and update the live progress as each is checked.
-        // The callback runs on the main actor, so it can mutate this @Observable
-        // state directly and the sheet reflects it immediately.
-        gatekeeperRiskResult = await cli.scanGatekeeperRisks { [weak self] scanned, total, currentApp in
-            guard let self else { return }
-            self.trustScannedCount = scanned
-            self.trustTotalCount = total
-            self.trustCurrentApp = currentApp.isEmpty ? nil : currentApp
-        }
-        // Persist after the assignment so a cancelled scan (which leaves the
-        // result unchanged) doesn't overwrite the saved report with a partial.
-        saveTrustScan()
-        // Mark complete only on the real-completion path (NOT in the defer above),
-        // matching loadSecurityScan: a Task cancelled mid-scan must not flip this
-        // on while gatekeeperRiskResult is still empty, which would render the
-        // reassuring "Nothing at risk" copy on a partial/aborted scan.
-        trustHasScanned = true
-    }
-
-    // Clears the quarantine flag on one trusted app (xattr -d com.apple.quarantine
-    // via removeQuarantine(at:)), then re-scans so the now-trusted app drops out
-    // of the list. Failure is surfaced on the row via trustErrors (keyed by
-    // bundle path) and the app stays visible.
-    func trustApp(_ risk: GatekeeperRisk, cli: BrewCLIService) async {
-        trustingPaths.insert(risk.appPath)
-        trustErrors[risk.appPath] = nil
-        let ok = await cli.removeQuarantine(at: risk.appPath)
-        trustingPaths.remove(risk.appPath)
-        if !ok {
-            trustErrors[risk.appPath] = "Couldn’t clear the quarantine flag for this app."
-            return   // keep the app visible with its error
-        }
-        await loadGatekeeperRisks(cli: cli, force: true)
-    }
-
     // Disk footprint (Apps / Formulae / Caskroom / cache / taps) state.
     var diskFootprint: DiskFootprint = .empty
     var footprintMeasuring = false
@@ -772,7 +680,7 @@ func loadFDAStatus() async {
         // Clear the scanning flag (and the live "current app") on EVERY exit path —
         // including Task cancellation when the sheet is dismissed mid-scan — so the
         // re-entrancy guard above can never latch true forever and turn every later
-        // scan into a silent no-op. Mirrors loadGatekeeperRisks. (securityHasScanned
+        // scan into a silent no-op. (securityHasScanned
         // and saveSecurityScan stay on the real-completion path below, so a cancelled
         // partial scan is neither marked complete nor persisted.)
         defer {
@@ -1019,7 +927,6 @@ func loadFDAStatus() async {
         return dir
     }
     private static var securityCacheURL: URL { scanCacheDir.appendingPathComponent("security-scan.json") }
-    private static var trustCacheURL: URL    { scanCacheDir.appendingPathComponent("trust-scan.json") }
 
     // Writes the current security report to disk (atomically). Called at the end
     // of every completed security scan. All failures are swallowed — a missed
@@ -1034,14 +941,6 @@ func loadFDAStatus() async {
             try? data.write(to: Self.securityCacheURL, options: .atomic)
         }
     }
-    // Writes the current Gatekeeper-risk result to disk (atomically) at the end
-    // of a completed trust scan. The result struct carries its own timestamp.
-    func saveTrustScan() {
-        if let data = try? JSONEncoder().encode(gatekeeperRiskResult) {
-            try? data.write(to: Self.trustCacheURL, options: .atomic)
-        }
-    }
-
     // Loads any persisted scan reports back into memory. Called once from `init`,
     // so a freshly-launched screen shows the last results immediately. The
     // `scannedAt != .distantPast` guard rejects a sentinel/empty report (the
@@ -1054,12 +953,6 @@ func loadFDAStatus() async {
             securityResults = report.results
             securityScannedAt = report.scannedAt
             securityHasScanned = true
-        }
-        if let data = try? Data(contentsOf: Self.trustCacheURL),
-           let result = try? JSONDecoder().decode(GatekeeperRiskScanResult.self, from: data),
-           result.scannedAt != .distantPast {
-            gatekeeperRiskResult = result
-            trustHasScanned = true
         }
     }
 
@@ -1103,12 +996,20 @@ struct MaintenanceView: View {
     @State private var showDiskUsageSheet = false
     @State private var showSecurityScanSheet = false
     @State private var showVulnerabilitySheet = false
-    @State private var showTrustMaintenanceSheet = false
     // True while an inline "Run brew cleanup" fix (triggered from a Diagnostics
     // card whose remedy is `brew cleanup`, e.g. broken symlinks) is running.
     // Disables the button and shows a spinner until cleanup + the follow-up
     // brew-doctor re-run finish.
     @State private var cleanupFixRunning = false
+
+    // Warnings the user has dismissed, shared with the menu bar popover.
+    private var dismissedWarnings: DismissedHealthWarnings { .shared }
+    private var activeFindings: [BrewCLIService.DoctorFinding] {
+        metrics.doctorReport.map(dismissedWarnings.active(in:)) ?? []
+    }
+    private var dismissedFindings: [BrewCLIService.DoctorFinding] {
+        metrics.doctorReport.map(dismissedWarnings.dismissed(in:)) ?? []
+    }
 
     private var outdatedCount: Int { appData.installedPackages.filter(\.isOutdated).count }
 
@@ -1182,7 +1083,7 @@ struct MaintenanceView: View {
                             )
                             healthCheckItem(
                                 text: doctorSummaryText,
-                                ok: metrics.doctorReport?.isClean ?? true
+                                ok: activeFindings.isEmpty
                             )
                             healthCheckItem(
                                 text: metrics.brewCacheSize.map { "Homebrew cache: \($0)" } ?? "Homebrew cache: measuring…",
@@ -1205,7 +1106,8 @@ struct MaintenanceView: View {
                 .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.separator, lineWidth: 0.5))
                 .padding(.horizontal, 20)
 
-                // Itemized brew-doctor findings, full-width, only when not clean.
+                // Itemized brew-doctor findings, full-width, only when not clean
+                // (dismissed ones collapse into a line at the bottom).
                 if !(metrics.doctorReport?.isClean ?? true) {
                     doctorFindingsDetail
                         .padding(.horizontal, 20)
@@ -1240,7 +1142,7 @@ struct MaintenanceView: View {
                     gridRow(diskUsageCard, securityScanCard)
                     gridRow(adoptCard, vulnerabilityScanCard)
                     gridRow(orphansCard, quarantineCard)
-                    gridRow(duplicatesCard, trustMaintenanceCard)
+                    gridRow(duplicatesCard, Color.clear)
                 }
                 .padding(.horizontal, 20)
 
@@ -1329,10 +1231,6 @@ struct MaintenanceView: View {
         .sheet(isPresented: $showVulnerabilitySheet) {
             // VulnerabilityScanSheet sets its own fixed frame internally.
             VulnerabilityScanSheet(metrics: metrics, cli: appData.cli)
-        }
-        .sheet(isPresented: $showTrustMaintenanceSheet) {
-            // TrustMaintenanceSheet sets its own fixed frame internally.
-            TrustMaintenanceSheet(metrics: metrics, cli: appData.cli)
         }
         .task {
             // Kick off the best-effort metric probes when the screen appears.
@@ -1501,64 +1399,6 @@ struct MaintenanceView: View {
                     showSecurityScanSheet = true
                 } label: {
                     Text("Scan")
-                }
-                .buttonStyle(PillActionButtonStyle())
-            }
-            .padding(14)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator, lineWidth: 0.5))
-    }
-
-    // MARK: - Trust Management Screening card
-
-    // Short status line under the card title: a call to action, a running
-    // indicator, or a one-line summary of the last scan.
-    private var trustMaintenanceStatusText: String {
-        if metrics.trustScanning { return "Checking apps against Gatekeeper…" }
-        if metrics.trustHasScanned {
-            let count = metrics.gatekeeperRiskResult.count
-            if count > 0 {
-                let app = count == 1 ? "app" : "apps"
-                return "\(count) \(app) will break after Sept 1, 2026"
-            } else {
-                return "All apps will keep working"
-            }
-        }
-        return "Check which apps may fail to launch after Sept 1, 2026"
-    }
-
-    @ViewBuilder
-    private var trustMaintenanceCard: some View {
-        // Tint orange when there are at-risk apps to draw the eye; neutral blue
-        // otherwise. We only know there is risk once a scan has run.
-        let hasRisk = metrics.trustHasScanned && metrics.gatekeeperRiskResult.count > 0
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill((hasRisk ? Color.orange : Color.blue).opacity(0.15))
-                        .frame(width: 40, height: 40)
-                    Image(systemName: hasRisk ? "exclamationmark.shield" : "checkmark.shield")
-                        .foregroundStyle(hasRisk ? .orange : .blue)
-                        .font(.system(size: 18))
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Trust Management Screening")
-                        .font(.system(size: 13, weight: .semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(trustMaintenanceStatusText)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                Button {
-                    showTrustMaintenanceSheet = true
-                } label: {
-                    Text("Review")
                 }
                 .buttonStyle(PillActionButtonStyle())
             }
@@ -1807,7 +1647,8 @@ struct MaintenanceView: View {
         // label off each finding (e.g. "Untrusted taps", "Broken symlinks") and
         // join them. If the list gets long we show the first couple plus a
         // "+N more" so the health panel line stays readable.
-        let labels = report.findings.map { Self.doctorIssueLabel(for: $0) }
+        if activeFindings.isEmpty { return "brew doctor: no new issues" }
+        let labels = activeFindings.map { Self.doctorIssueLabel(for: $0) }
         let n = labels.count
         let prefix = "brew doctor: \(n) issue\(n == 1 ? "" : "s") — "
         if labels.count <= 2 {
@@ -1979,12 +1820,20 @@ struct MaintenanceView: View {
                         title: "Your system is ready to brew",
                         detail: "No issues found by brew doctor."
                     )
+                } else if activeFindings.isEmpty {
+                    let n = dismissedFindings.count
+                    doctorRow(
+                        icon: "checkmark.seal.fill",
+                        iconColor: .green,
+                        title: "No new issues",
+                        detail: "You\u{2019}ve dismissed \(n) warning\(n == 1 ? "" : "s")."
+                    )
                 } else {
                     // Compact recap only — the itemized findings render full-width
                     // below, and the issue names are already in the health summary,
                     // so don't repeat the whole list here.
-                    let isFatal = !report.systemReady
-                    let n = report.findings.count
+                    let isFatal = activeFindings.contains { !$0.isDismissible }
+                    let n = activeFindings.count
                     doctorRow(
                         icon: isFatal ? "xmark.octagon.fill" : "exclamationmark.triangle.fill",
                         iconColor: isFatal ? .red : .yellow,
@@ -1999,14 +1848,14 @@ struct MaintenanceView: View {
     @ViewBuilder
     private var doctorFindingsDetail: some View {
         if let report = metrics.doctorReport, !report.isClean {
-            // Three-tier severity: brew said "ready to brew" -> non-fatal WARNINGS
-            // (yellow) with a green "ready" confirmation beneath; brew did NOT say
-            // ready -> FATAL errors (red) that block Homebrew, no green confirmation.
-            let isFatal = !report.systemReady
+            // Red only when brew doctor itself couldn't run. We used to go by
+            // whether brew said "ready to brew", but it withholds that for ANY
+            // warning, so harmless notes were being painted as fatal errors.
+            let isFatal = activeFindings.contains { !$0.isDismissible }
             let icon = isFatal ? "xmark.octagon.fill" : "exclamationmark.triangle.fill"
             let tint: Color = isFatal ? .red : .yellow
             VStack(spacing: 8) {
-                ForEach(report.findings) { finding in
+                ForEach(activeFindings) { finding in
                     if !finding.untrustedTaps.isEmpty {
                         untrustedTapsFinding(finding)
                     } else if Self.isCleanupFixable(finding) {
@@ -2018,11 +1867,15 @@ struct MaintenanceView: View {
                             title: finding.occurrences > 1
                                 ? "\(finding.title)  (×\(finding.occurrences))"
                                 : finding.title,
-                            detail: finding.detail
+                            detail: finding.detail,
+                            dismissable: finding
                         )
                     }
                 }
-                if report.systemReady {
+                if !dismissedFindings.isEmpty {
+                    dismissedFindingsRow
+                }
+                if report.systemReady, !activeFindings.isEmpty {
                     doctorRow(
                         icon: "checkmark.seal.fill",
                         iconColor: .green,
@@ -2033,6 +1886,42 @@ struct MaintenanceView: View {
             }
         }
     }
+
+    // "Dismissed (n)" — collapsed by default, with a Restore per warning.
+    private var dismissedFindingsRow: some View {
+        DisclosureGroup("Dismissed (\(dismissedFindings.count))") {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(dismissedFindings) { finding in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(finding.title)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 12)
+                        Button("Restore") { dismissedWarnings.restore([finding]) }
+                            .controlSize(.small)
+                            .help("Show this warning again")
+                    }
+                }
+            }
+            .padding(.top, 8)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator, lineWidth: 0.5))
+    }
+
+    @ViewBuilder
+    private func dismissButton(_ finding: BrewCLIService.DoctorFinding) -> some View {
+        if finding.isDismissible {
+            Button("Dismiss") { dismissedWarnings.dismiss(finding) }
+                .controlSize(.small)
+                .fixedSize()
+                .help("Hide this warning here and in the menu bar. It comes back if its details change.")
+        }
+    }
+
     // A brew-doctor finding is "cleanup-fixable" when brew itself tells the user
     // the remedy is `brew cleanup` (the classic case being broken symlinks like
     // /opt/homebrew/opt/python@3). We look in both the title and the detail so
@@ -2094,6 +1983,7 @@ struct MaintenanceView: View {
             .controlSize(.small)
             .disabled(cleanupFixRunning)
             .fixedSize()
+            dismissButton(finding)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2101,7 +1991,8 @@ struct MaintenanceView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator, lineWidth: 0.5))
     }
 
-    private func doctorRow(icon: String, iconColor: Color, title: String, detail: String) -> some View {
+    private func doctorRow(icon: String, iconColor: Color, title: String, detail: String,
+                           dismissable finding: BrewCLIService.DoctorFinding? = nil) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: icon)
                 .foregroundStyle(iconColor)
@@ -2115,6 +2006,7 @@ struct MaintenanceView: View {
                 }
             }
             Spacer(minLength: 0)
+            if let finding { dismissButton(finding) }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2137,6 +2029,7 @@ struct MaintenanceView: View {
                     Image(systemName: "exclamationmark.shield.fill")
                     Text(finding.title)
                     Spacer(minLength: 0)
+                    dismissButton(finding)
                 }
                 ForEach(finding.untrustedTaps) { tap in
                     untrustedTapCard(tap)

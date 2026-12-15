@@ -5,7 +5,7 @@
 //  Drives the cask/app detail card. Beyond install/uninstall plumbing it owns a
 //  multi-source ENRICHMENT pipeline that lazily resolves, from many fallbacks,
 //  the best available description, long-form text, screenshots, GitHub stars +
-//  license, download size, and the Gatekeeper "trust" banner. The guiding
+//  license, and download size. The guiding
 //  principle throughout: every tab should show SOMETHING representative rather
 //  than a bare/empty state, and the heavier sources resolve per-tab (with their
 //  own "Loading…" flags) instead of all up front. Install/uninstall themselves
@@ -282,16 +282,6 @@ final class DetailViewModel {
         let b = aboutWebBlurb?.trimmingCharacters(in: .whitespacesAndNewlines)
         return (b?.isEmpty == false)
     }
-
-    // Trust / Gatekeeper banner state (detail view). When an installed cask
-    // fails Gatekeeper AND still carries the com.apple.quarantine flag, it will
-    // stop opening once Homebrew drops its cask quarantine workaround (Sept 1,
-    // 2026). We surface a banner with a one-tap fix right here so a user staring
-    // at the app that won't launch doesn't have to hunt for the Maintenance tab.
-    var trustRisk: GatekeeperRisk? = nil   // non-nil ⇒ show the banner
-    var trustChecking: Bool = false        // a risk check is in flight
-    var trusting: Bool = false             // the xattr -d action is in flight
-    var trustJustCleared: Bool = false     // show a brief "Trusted" confirmation
 
     // User note for this cask (persisted in the userNotes table). Empty == no note.
     var note: String = ""
@@ -727,32 +717,6 @@ final class DetailViewModel {
             isInstalled = false
             installedVersion = nil
             isOutdated = false
-        }
-    }
-
-    // Checks whether THIS cask, if installed, is at risk from the upcoming
-    // Homebrew cask-quarantine change (fails Gatekeeper and still carries the
-    // quarantine flag). Sets trustRisk so the detail view can show its banner.
-    // A no-op for casks that aren't installed — there is no bundle to assess.
-    func checkTrust(cli: BrewCLIService) async {
-        guard isInstalled else { trustRisk = nil; return }
-        trustChecking = true
-        trustRisk = await cli.gatekeeperRisk(forToken: cask.token)
-        trustChecking = false
-    }
-
-    // Clears the quarantine flag on this app (xattr -d com.apple.quarantine via
-    // removeQuarantine(at:)) so macOS will let it open. On success we drop the
-    // banner and briefly show a "Trusted" confirmation; on failure we leave the
-    // banner up so the user can retry.
-    func trustThisApp(cli: BrewCLIService) async {
-        guard let risk = trustRisk else { return }
-        trusting = true
-        let ok = await cli.removeQuarantine(at: risk.appPath)
-        trusting = false
-        if ok {
-            trustRisk = nil
-            trustJustCleared = true
         }
     }
 

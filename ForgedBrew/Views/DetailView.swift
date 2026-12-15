@@ -1236,7 +1236,6 @@ struct DetailView: View {
                     .padding(.top, 2)
                 }
                 headerSection
-                trustBanner
                 Divider()
                 statsRow
                 Divider()
@@ -1319,9 +1318,6 @@ struct DetailView: View {
             // Re-sync from the shared installed set in case an install/uninstall
             // (possibly started from another view) completed while we were away.
             viewModel.syncInstalledState(from: appData)
-            // Check whether this installed app is at risk from the upcoming
-            // Homebrew cask-quarantine change, so the trust banner can appear.
-            await viewModel.checkTrust(cli: appData.cli)
         }
         // Keep the installed flags in sync whenever the shared installed set
         // changes (e.g. the manager finished an operation started here or
@@ -1333,8 +1329,6 @@ struct DetailView: View {
         // string so any of them changing — presence, version, outdated — fires.
         .onChange(of: installedStateKey) {
             viewModel.syncInstalledState(from: appData)
-            // An install/uninstall may have changed trust risk — re-check.
-            Task { await viewModel.checkTrust(cli: appData.cli) }
         }
         // Belt-and-suspenders for the "didn't flip to Installed until restart"
         // bug: the moment THIS cask's operation reports finished, re-sync the
@@ -1351,7 +1345,6 @@ struct DetailView: View {
                     viewModel.syncInstalledState(from: appData)
                 }
             }
-            Task { await viewModel.checkTrust(cli: appData.cli) }
         }
         // Admin-password prompt for privileged casks (those that install/uninstall
         // via a `pkg`, e.g. apps that need root). The shared install manager raises
@@ -1381,66 +1374,6 @@ struct DetailView: View {
                 }
             }
         )
-    }
-
-    // MARK: - Trust banner (upcoming Homebrew change)
-    //
-    // Shown only when this installed cask fails Gatekeeper AND still carries the
-    // com.apple.quarantine flag — the apps that will stop opening once Homebrew
-    // drops its cask quarantine workaround (support ends Sept 1, 2026). A calm,
-    // non-alarming banner that explains why the app may not launch and offers a
-    // one-tap fix (xattr -d com.apple.quarantine), so the user doesn't have to
-    // discover the Maintenance tab. While trustRisk is nil the banner collapses
-    // to nothing — healthy and not-installed apps never see it.
-    @ViewBuilder
-    private var trustBanner: some View {
-        if let risk = viewModel.trustRisk {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "exclamationmark.shield.fill")
-                    .font(.system(size: 18))
-                    .foregroundStyle(.orange)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("This app may not open")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("macOS can’t verify \(risk.appName) — \(risk.reason.lowercased()). An upcoming Homebrew change (Sept 1, 2026) means apps like this won’t open on their own. If it won’t launch, tell macOS to trust it.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
-                if viewModel.trusting {
-                    ProgressView().scaleEffect(0.7).frame(width: 90)
-                } else {
-                    Button {
-                        Task { await viewModel.trustThisApp(cli: appData.cli) }
-                    } label: {
-                        Text("Trust This App")
-                    }
-                    .buttonStyle(PillActionButtonStyle())
-                }
-            }
-            .padding(14)
-            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
-            )
-        } else if viewModel.trustJustCleared {
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark.shield.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(.green)
-                Text("Trusted — macOS will now let this app open.")
-                    .font(.system(size: 12, weight: .medium))
-                Spacer()
-            }
-            .padding(14)
-            .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(Color.green.opacity(0.30), lineWidth: 1)
-            )
-        }
     }
 
     // MARK: - Header Section

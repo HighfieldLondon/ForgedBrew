@@ -1243,7 +1243,7 @@ private let installedAndUpdatesSections: [ManualSection] = [
         ],
         bullets: [
             ManualBullet("Rescan", "re-check all your apps for newer versions."),
-            ManualBullet("Park", "hold an app\u{2019}s update here too \u{2014} it reappears when a newer version ships or its hold expires."),
+            ManualBullet("Ignore Updates", "stop listing and counting updates for one app. Undo it here, or in the Ignore List under Settings \u{25B8} Mac Store/Other Apps. Turn off \u{201C}Check apps from outside Homebrew\u{201D} in the same place to hide this screen altogether."),
         ],
         tip: "To read exact App Store version numbers, install the small \u{201C}mas\u{201D} helper (run \u{201C}brew install mas\u{201D}). Without it, App Store apps still open in the App Store to update \u{2014} ForgedBrew just can\u{2019}t show their version number.",
         wireframe: ManualWireframe(
@@ -1278,7 +1278,7 @@ private let maintenanceSections: [ManualSection] = [
             caption: "Maintenance: a Health score on top, then Maintenance (blue) and Security (green) tool columns.",
             markers: [
                 ManualMarker(number: 1, x: 0.43, y: 0.30, note: "Maintenance column (blue): Disk Usage, Doctor, Adopt Apps, Orphaned Packages, Duplicates."),
-                ManualMarker(number: 2, x: 0.80, y: 0.30, note: "Security column (green): Security Scan, Vulnerability Scan, Remove Quarantine, Trust Maintenance."),
+                ManualMarker(number: 2, x: 0.80, y: 0.30, note: "Security column (green): Security Scan, Vulnerability Scan, Remove Quarantine."),
                 ManualMarker(number: 3, x: 0.86, y: 0.34, note: "Each tool has a Review/Scan button that explains itself before doing anything."),
             ]
         )
@@ -1294,7 +1294,7 @@ private let maintenanceSections: [ManualSection] = [
         ],
         bullets: [
             ManualBullet("Disk Usage", "see how much space Homebrew uses, broken down by location \u{2014} so you know where the space is going before you clean anything."),
-            ManualBullet("Doctor", "runs Homebrew\u{2019}s built-in \u{201C}brew doctor\u{201D} and lists any issues it finds with your installation, in plain language."),
+            ManualBullet("Doctor", "runs Homebrew\u{2019}s built-in \u{201C}brew doctor\u{201D} and lists any issues it finds with your installation, in plain language. Dismiss a warning you\u{2019}ve checked and it stays hidden unless its details change."),
             ManualBullet("Adopt Apps into Homebrew", "finds apps you installed manually that Homebrew also offers, and lets Homebrew start managing them \u{2014} so they\u{2019}re tracked and updatable from now on."),
             ManualBullet("Clean Up Orphaned Packages", "removes formulae that were only kept as dependencies for something you\u{2019}ve since removed \u{2014} reclaiming space safely."),
             ManualBullet("Duplicates", "finds apps or tools installed more than once (for example, both manually and via Homebrew) so you can resolve the conflict."),
@@ -1323,17 +1323,16 @@ private let maintenanceSections: [ManualSection] = [
             ManualBullet("Security Scan", "checks each installed app\u{2019}s code signature and Gatekeeper status (using macOS\u{2019}s own codesign and spctl) and flags anything unsigned or untrusted."),
             ManualBullet("Vulnerability Scan", "compares your installed versions against the public OSV.dev vulnerability database (CVEs) and tells you if any installed software has a known security issue and should be updated."),
             ManualBullet("Remove Quarantine", "lists files macOS has flagged as downloaded (the \u{201C}quarantine\u{201D} attribute that triggers the \u{201C}are you sure you want to open this?\u{201D} prompt) and lets you clear that flag on apps you trust."),
-            ManualBullet("Trust Maintenance", "reviews your installed apps for Gatekeeper readiness ahead of macOS\u{2019}s upcoming tightening of trust rules, so you\u{2019}re not surprised by apps that stop opening."),
         ],
         tip: "Run the Security Scan and Vulnerability Scan periodically. They only report \u{2014} you stay in control of what, if anything, to update or trust.",
         warning: "Only remove quarantine from apps you actually trust. The quarantine flag is a safety check; clearing it tells macOS to stop warning you about that app.",
         wireframe: ManualWireframe(
             selectedRow: "Maintenance",
             content: .twoColumn(title: "Maintenance", left: "Maintenance", right: "Security"),
-            caption: "The Security column: Security Scan, Vulnerability Scan, Remove Quarantine, and Trust Maintenance.",
+            caption: "The Security column: Security Scan, Vulnerability Scan, and Remove Quarantine.",
             markers: [
                 ManualMarker(number: 1, x: 0.80, y: 0.30, note: "Security Scan & Vulnerability Scan \u{2014} read-only checks of signatures and known CVEs."),
-                ManualMarker(number: 2, x: 0.80, y: 0.55, note: "Remove Quarantine & Trust Maintenance \u{2014} review what macOS flagged before acting."),
+                ManualMarker(number: 2, x: 0.80, y: 0.55, note: "Remove Quarantine \u{2014} review what macOS flagged before acting."),
             ]
         )
     ),
@@ -1403,12 +1402,12 @@ private let settingsSections: [ManualSection] = [
         bullets: [
             ManualBullet("Appearance", "choose Light, Dark, or System (this matches the quick light/dark toggle at the bottom of the sidebar), and pick the colour of the menu bar icon \u{2014} Amber, Monochrome, Blue, Green, Red, or Purple."),
             ManualBullet("Load on startup", "open ForgedBrew automatically when you log in to your Mac (macOS may ask you to confirm the login item the first time)."),
-            ManualBullet("Keep in Dock", "show the ForgedBrew icon in the Dock all the time, with the number of available updates as a badge (like Mail or Messages). Turn it off to keep the Dock clear \u{2014} opening from the menu bar then shows a Dock icon only while the window is open."),
+            ManualBullet("Keep in Dock", "show the ForgedBrew icon in the Dock all the time. Turn it off to keep the Dock clear \u{2014} opening from the menu bar then shows a Dock icon only while the window is open."),
             ManualBullet("Show in menu bar", "add a ForgedBrew icon to the menu bar with the update count beside it. Click it for a popover with Homebrew health, updates, and the icon-colour picker; right-click for a quick Open \u{00B7} Refresh All \u{00B7} Quit menu. When this is on and ForgedBrew launches at login, it starts quietly in the menu bar. See \u{201C}The menu bar icon\u{201D} below for the full tour."),
             ManualBullet("ForgedBrew updates", "keep the app itself current. ForgedBrew also checks automatically in the background; use \u{201C}Check for ForgedBrew Updates\u{2026}\u{201D} to check on demand."),
             ManualBullet("Self-updating apps", "some apps (Office, Chrome, Claude) update themselves, so Homebrew normally leaves them off the list. Turn this on and ForgedBrew will check them too \u{2014} you may see them even when current; updating simply reinstalls the latest."),
         ],
-        tip: "The Dock and menu-bar badges always show the same number you see in the sidebar: available updates with parked apps excluded.",
+        tip: "The Dock and menu-bar badges show the number of available updates, with parked and ignored apps excluded. You can turn either badge off without affecting background checks or notifications.",
         wireframe: ManualWireframe(
             selectedRow: "Settings",
             content: .settings(tabs: ["General & Updates", "App Locations", "APIs", "About"], selectedTab: 0, rows: 4),

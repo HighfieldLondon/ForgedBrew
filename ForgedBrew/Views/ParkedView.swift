@@ -15,22 +15,9 @@ import SwiftUI
 
 struct ParkedView: View {
     @Environment(AppDataService.self) var appData
-    // Parked Mac App Store / Other (non-Homebrew) app updates live in their own
-    // service; we surface them here alongside parked Homebrew packages.
-    //
-    // DORMANT (2026-07): non-Homebrew app parking is no longer creatable — the
-    // Park control was removed when the Mac Store/Other Apps screens became
-    // awareness-only (see the dormant note in AppUpdateService "Park / Unpark").
-    // This "non-Homebrew apps parked" subsection is retained so any historical
-    // app-parks stay visible/unparkable, and to revisit alongside a better
-    // topgrade integration. Homebrew package parking (the rest of this screen)
-    // is unaffected.
-    @State private var appUpdateService = AppUpdateService.shared
-
     var body: some View {
         @Bindable var appData = appData
         let items = appData.parkedPackages()
-        let parkedApps = appUpdateService.parkedList()
 
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
@@ -38,41 +25,16 @@ struct ParkedView: View {
 
                 whyPark
 
-                if items.isEmpty && parkedApps.isEmpty {
+                if items.isEmpty {
                     emptyState
                 } else {
-                    // Section 1 — Parked Homebrew packages.
                     VStack(alignment: .leading, spacing: 12) {
                         sectionHeader("Parked Homebrew",
                                       systemImage: "shippingbox",
                                       count: items.count)
-                        if items.isEmpty {
-                            Text("No Homebrew packages are parked.")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            LazyVStack(spacing: 12) {
-                                ForEach(items, id: \.record.id) { item in
-                                    ParkedRowView(record: item.record, package: item.package)
-                                }
-                            }
-                        }
-                    }
-
-                    // Section 2 — Parked Mac App Store / Other apps.
-                    VStack(alignment: .leading, spacing: 12) {
-                        sectionHeader("Parked Mac/Other apps",
-                                      systemImage: "app.badge",
-                                      count: parkedApps.count)
-                        if parkedApps.isEmpty {
-                            Text("No Mac App Store or other (non-Homebrew) apps are parked.")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            LazyVStack(spacing: 10) {
-                                ForEach(parkedApps) { record in
-                                    ParkedAppUpdateRow(record: record, service: appUpdateService)
-                                }
+                        LazyVStack(spacing: 12) {
+                            ForEach(items, id: \.record.id) { item in
+                                ParkedRowView(record: item.record, package: item.package)
                             }
                         }
                     }
@@ -113,9 +75,7 @@ struct ParkedView: View {
     }
 
     private var parkedCountLabel: String {
-        let brew = appData.parkedRecords.count
-        let apps = appUpdateService.parkedList().count
-        let n = brew + apps
+        let n = appData.parkedRecords.count
         return n == 1 ? "1 parked item" : "\(n) parked items"
     }
 
