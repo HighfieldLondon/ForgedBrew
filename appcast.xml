@@ -5,7 +5,25 @@
         <link>https://raw.githubusercontent.com/HighfieldLondon/ForgedBrew/main/appcast.xml</link>
         <description>Most recent updates to ForgedBrew.</description>
         <language>en</language>
-                                                                        <item>
+                                                                                <item>
+            <title>Version 2.5.0</title>
+            <description><![CDATA[
+                <h2>ForgedBrew 2.5.0</h2>
+                <p>More control over what ForgedBrew tells you about, and a fix for the menu bar after a restart. Thank you to dorenseanmichael on GitHub, whose feature suggestions shaped this release. New: ignore updates for individual Mac Store and other apps, and manage them from an Ignore List in Settings; hide the update count on the Dock icon or the menu bar icon; turn off checks for apps from outside Homebrew; and dismiss Homebrew health warnings you have already checked, which come back if their details change. Fixed: after a restart, the menu bar now checks for updates without you opening the app; the Dock count no longer goes missing, and Settings tells you if macOS is hiding it; and update notifications are no longer missed when one update arrives as another is installed. Trust Management Screening has been removed now that the September 2026 Homebrew change has happened, and apps Homebrew has disabled no longer appear in the catalog.</p>
+            ]]></description>
+            <pubDate>Tue, 15 Dec 2026 15:31:07 +0000</pubDate>
+            <sparkle:version>250</sparkle:version>
+            <sparkle:shortVersionString>2.5.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.6</sparkle:minimumSystemVersion>
+            <enclosure
+                url="https://github.com/HighfieldLondon/ForgedBrew/releases/download/v2.5.0/ForgedBrew.dmg"
+                sparkle:version="250"
+                sparkle:shortVersionString="2.5.0"
+                length="13055364"
+                type="application/octet-stream"
+                sparkle:edSignature="LRdw4IDW3yfK+v3pC/nwCFkhxOYBcNDK4/Ci2UbcKankShK+KqdSEvTQ08CLAyzQeghwvzf9SHxbogOls+/hAg==" />
+        </item>
+        <item>
             <title>Version 2.4.9</title>
             <description><![CDATA[
                 <h2>ForgedBrew 2.4.9</h2>
