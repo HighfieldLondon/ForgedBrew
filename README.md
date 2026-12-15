@@ -28,6 +28,42 @@ Mac healthy and secure — all without touching the Terminal.
 
 ---
 
+## What's new in 2.5.0
+
+**More control over what ForgedBrew tells you about, and a fix for the menu bar
+after a restart.**
+
+> **Thank you to [dorenseanmichael](https://github.com/dorenseanmichael)**, whose
+> [feature suggestions](https://github.com/HighfieldLondon/ForgedBrew/issues/4)
+> shaped this release. Have an idea of your own?
+> [Open an issue](https://github.com/HighfieldLondon/ForgedBrew/issues).
+
+- **Ignore updates for individual apps.** Every app on the Mac Store/Other Apps
+  screen has an **Ignore Updates** button. Ignored apps leave the updates list, the
+  count and notifications, and you can manage them from the new Ignore List in
+  Settings. Homebrew packages still use Park.
+- **Turn the update counts off.** Separate switches hide the number on the Dock icon
+  and on the menu bar icon. Background checks and notifications carry on as before.
+- **Homebrew only, if you prefer.** Turn off **Check apps from outside Homebrew** in
+  Settings and ForgedBrew stops checking App Store and directly downloaded apps and
+  hides their screens.
+- **Dismiss health warnings you've already checked**, in Maintenance or in the menu
+  bar. A dismissed warning comes back if its details change, and you can restore it
+  at any time. Ordinary Homebrew warnings are also no longer shown in red as if they
+  were serious errors.
+- **The menu bar count works after a restart.** When ForgedBrew started at login, it
+  didn't check for updates until you opened its window. It now checks straight away.
+- **The Dock count shows when it should.** It could stay missing even with updates
+  waiting. If macOS is hiding it because of your notification settings, Settings now
+  says so and takes you to the right place.
+- **Update notifications aren't missed** when a new update arrives just as another is
+  installed.
+- **Trust Management Screening has been removed.** It prepared for Homebrew's
+  September 2026 change, which has now happened. Apps Homebrew has disabled no
+  longer appear in the catalog. Security Scan and Remove Quarantine are still here.
+
+---
+
 ## What's new in 2.4.9
 
 **macOS 27 support.** On macOS 27, ForgedBrew reported Full Disk Access as not
@@ -62,7 +98,10 @@ now that left ForgedBrew showing an empty Installed list with no explanation.
 
 ---
 
-## What's new in 2.4.7
+<details>
+<summary><strong>Earlier releases</strong></summary>
+
+### 2.4.7
 
 **A fix for "ForgedBrew won't open", plus two menu bar improvements.**
 
@@ -81,11 +120,6 @@ now that left ForgedBrew showing an empty Installed list with no explanation.
   and loading ForgedBrew at login. They're the same settings as in the main
   window, and "All settings…" opens the full Settings window for everything else.
 - **Various minor fixes and clean-ups** under the hood.
-
----
-
-<details>
-<summary><strong>Earlier releases</strong></summary>
 
 ### 2.4.6
 
@@ -357,60 +391,16 @@ app:
 - **Mac Store / Other Apps** — ForgedBrew also surfaces *available* updates for
   apps *outside* Homebrew (Mac App Store and direct downloads), so you can see at
   a glance what's out of date across your whole Mac and open each app to update it.
+  Don't want to hear about one? **Ignore Updates** takes it off the list and the count.
 
 ### Maintain & Secure
 - **Maintenance tools** — keep your Homebrew installation healthy (cleanup,
-  diagnostics, orphaned-package detection, duplicate detection, and more).
+  diagnostics, orphaned-package detection, duplicate detection, and more). Dismiss
+  a health warning you've already checked; it returns only if its details change.
 - **Security scanning** — surface Gatekeeper risks, clear quarantine, and flag
   known vulnerabilities so you know what's safe and what isn't.
-- **Trust Management Screening** — get ahead of the Homebrew cask quarantine
-  change landing **September 1, 2026** (see below).
 - **Cache, Backup & Restore** — manage ForgedBrew's on-disk cache and back up /
   restore your setup.
-
-#### Trust Management Screening
-
-Homebrew is changing how it handles casks: starting **September 1, 2026**,
-Homebrew will no longer remove the `com.apple.quarantine` flag from cask apps on
-your behalf. After that date, any cask app that macOS Gatekeeper does **not**
-fully trust can be blocked from launching — or forced through a manual
-right-click → Open workaround — when it's downloaded fresh.
-
-Trust Management Screening evaluates **every Homebrew cask app** on your Mac
-against the four signals macOS Gatekeeper uses to decide whether an app is
-trusted, and tells you — app by app — exactly which ones would have trouble
-after Sept 1 and *why*. It checks:
-
-1. **Code signature** — the app's signature is present and valid
-   (`codesign --verify`). A broken or missing signature fails Gatekeeper.
-2. **Developer ID / Team** — the app is signed with a recognized Apple
-   Developer ID rather than ad-hoc or self-signed (`codesign -dv`).
-3. **Notarization** — Apple has notarized the app and a notarization ticket is
-   stapled to it, so macOS can confirm it was scanned and approved.
-4. **Gatekeeper assessment** — macOS's own final verdict
-   (`spctl --assess --type execute`). This is the check that ultimately decides
-   whether the app is allowed to run.
-
-> **The quarantine flag is *not* one of these four checks.** It's a separate
-> "downloaded from the internet" tag macOS attaches to files. An app can have
-> the quarantine flag and still pass all four trust checks, and an app can be
-> missing the flag yet still *fail* Gatekeeper. That's why Trust Management
-> Screening reports on trust signals directly instead of just looking for the
-> flag.
-
-Results are grouped into two tiers:
-
-- **Trust now** — apps that currently carry the quarantine flag *and* fail
-  Gatekeeper. These are actionable today: clicking **Trust** removes the
-  quarantine flag (the same action as Maintenance ▸ Remove Quarantine) so the
-  app launches normally.
-- **Watch for Sept 1** — apps that fail one or more trust checks but don't have
-  the quarantine flag right now. They run fine today, but a fresh download
-  after Sept 1, 2026 could be blocked, so keep an eye on them.
-
-Each row shows the specific check(s) that failed and the app's signing authority,
-and you trust apps **one at a time** with a deliberate per-app **Trust** button —
-there is intentionally no "Trust All."
 
 ### Settings
 - **Appearance** — choose Light, Dark, or System (matches the quick toggle at the
@@ -422,6 +412,11 @@ there is intentionally no "Trust All."
   popover with Homebrew health, updates (including Update All & Purge Cache), and
   the icon-colour picker; right-click for a quick Open · Refresh All · Quit menu.
   Combined with launch-at-login, ForgedBrew can start quietly in the menu bar.
+- **Update counts** — turn the number on the Dock icon or the menu-bar icon off
+  separately, without affecting background checks or notifications.
+- **Check apps from outside Homebrew** — on by default. Turn it off to skip Mac App
+  Store and directly downloaded apps entirely, or use the **Ignore List** to skip
+  just a few.
 - **Self-updating apps** — optionally include apps that update themselves (Office,
   Chrome, Claude) in update checks.
 - **App Locations** — choose which folders ForgedBrew scans for installed apps;
@@ -463,10 +458,6 @@ there is intentionally no "Trust All."
 > signed with an Apple Developer ID and notarized by Apple, you get a simple
 > one-click confirmation (not a security block), and macOS won't ask again after
 > the first open.
->
-> _(Heads up: starting **September 1, 2026**, Homebrew will stop clearing the
-> quarantine flag from cask apps automatically — the change ForgedBrew's own
-> Trust Management Screening helps you stay ahead of.)_
 
 ForgedBrew is signed with an Apple Developer ID and **notarized by Apple**, so it
 opens normally with a standard double-click — no right-click or security
@@ -494,8 +485,8 @@ xcodebuild test -project ForgedBrew.xcodeproj -scheme ForgedBrew \
 
 (or press ⌘U in Xcode). It currently covers version comparison (update
 detection), the CVSS base-score calculator, terminal/ANSI output parsing, the
-SSRF URL guard, and bundle install-date handling — the spots most prone to subtle
-regressions. These run locally rather than in CI.
+SSRF URL guard, bundle install-date handling, new-update detection, and dismissed
+health warnings — the spots most prone to subtle regressions. These run locally rather than in CI.
 
 ---
 
