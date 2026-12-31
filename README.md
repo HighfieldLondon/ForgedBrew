@@ -28,6 +28,41 @@ Mac healthy and secure — all without touching the Terminal.
 
 ---
 
+## What's new in 2.5.1
+
+**Further enhancements and features: a full security and reliability pass.**
+
+- **Safer handling of your admin password.** It's kept more tightly while Homebrew
+  runs, and its temporary helper files are removed after every use.
+- **Nothing is deleted without asking.** ForgedBrew now confirms before uninstalling
+  from an app's page, removing all unused packages, removing a Homebrew duplicate, or
+  clearing quarantine from every file. Apps it removes with admin rights always go to
+  the Trash.
+- **It asks before quitting mid-install,** so an update isn't cut off halfway. Log
+  out, restart and shut down are no longer held up when the menu bar icon is on, and
+  Quit from the Dock really quits.
+- **Vulnerability Scan checks the version you have installed,** not the newest one,
+  and says so when some packages couldn't be checked.
+- **Failures are reported accurately.** Success and failure now follow Homebrew's own
+  result. A failed install stays on screen longer, with a **Show Logs** button for
+  the full output.
+- **Notes are safe.** A note can no longer be lost by saving too quickly, and notes
+  on command-line tools now appear in Notes & Tags.
+- **Missing details are back:** licenses, Auto-Updates, minimum macOS and
+  dependencies on app pages.
+- **Updates from third-party taps are found,** and pinned formulae no longer appear
+  as updates that can never finish.
+- **Brewfile export includes your taps,** and import adds them back.
+- **The Taps page buttons work,** and Add Tap explains what went wrong.
+- **Update All respects your search.** While filtering, it updates only what's shown.
+- **A much smaller, tidier database.** Packages Homebrew has removed leave the
+  catalog, and the search index no longer grows over time. On a long-used Mac this
+  can free several hundred megabytes. The catalog refreshes once after updating.
+- Smaller fixes for the menu bar status, the Mac Store/Other Apps list, beta
+  versions shown as updates, and blank thumbnails.
+
+---
+
 ## What's new in 2.5.0
 
 **More control over what ForgedBrew tells you about, and a fix for the menu bar
