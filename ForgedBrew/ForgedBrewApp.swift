@@ -1132,10 +1132,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // or the update install stalls. The red-X close button never reaches here —
         // it's intercepted by handleCloseButton, which hides to the menu bar.
         //
-        // A quit that arrives as a Quit Apple event is explicit as well: that is
-        // how the Dock's Quit item and the system's log out / restart / shut down
-        // reach me. Cancelling those blocked logout ("ForgedBrew interrupted
-        // restart") whenever the menu bar icon was on.
+        // A Quit Apple event from the Dock (its Quit item) or from the system
+        // (log out / restart / shut down) is explicit as well. Cancelling those
+        // blocked logout ("ForgedBrew interrupted restart") whenever the menu
+        // bar icon was on. A Quit event from anything else is NOT treated as
+        // explicit: window utilities such as Supercharge send one the moment
+        // the last window closes, and honouring it (as 2.5.1 did) quit the app
+        // out of the menu bar every time the red button was clicked.
         let quitEvent = Self.currentQuitEvent()
         if quitEvent.isSystemSessionEnd || installingUpdate {
             // Never hold up the system or Sparkle with a question.
@@ -1182,8 +1185,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               event.eventID == 0x7175_6974       // 'quit'
         else { return (false, false) }
         let reason = event.attributeDescriptor(forKeyword: 0x7768_793F)?.enumCodeValue ?? 0  // 'why?'
+        // 'spid' is the sending process; its bundle id says who is asking.
+        let senderPID = event.attributeDescriptor(forKeyword: 0x7370_6964)?.int32Value
+        let sender = senderPID.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+        return classifyQuit(senderBundleID: sender, reason: reason)
+    }
+
+    // Decides what a Quit Apple event means from who sent it and why.
+    // Only the Dock and the system's own session end count as a real request
+    // to quit; a Quit from any other app is left to the menu-bar keep-alive rule.
+    nonisolated static func classifyQuit(senderBundleID: String?, reason: OSType)
+        -> (isQuit: Bool, isSystemSessionEnd: Bool) {
         let sessionEndReasons: Set<OSType> = [0x6C6F_676F, 0x726C_676F, 0x7265_7374, 0x7368_7574]
-        return (true, sessionEndReasons.contains(reason))
+        if sessionEndReasons.contains(reason) || senderBundleID == "com.apple.loginwindow" {
+            return (true, true)
+        }
+        return (senderBundleID == "com.apple.dock", false)
     }
 
     // Quitting kills a running brew partway through, which can leave a package

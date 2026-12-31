@@ -28,6 +28,18 @@ Mac healthy and secure — all without touching the Terminal.
 
 ---
 
+## What's new in 2.5.2
+
+**A fix for the app closing when it should stay in the menu bar.**
+
+- **Closing the window no longer quits ForgedBrew when Supercharge is installed.**
+  With Supercharge installed, and its option to quit an app when the red close
+  button is clicked turned on, ForgedBrew would close along with its menu bar icon.
+  This is now fixed: the window closes and ForgedBrew stays in the menu bar. Quit
+  from the Dock, log out, restart and shut down still work as they should.
+
+---
+
 ## What's new in 2.5.1
 
 **Further enhancements and features: a full security and reliability pass.**

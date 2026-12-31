@@ -222,3 +222,27 @@ struct BrewExitStatusIntegrationTests {
         #expect(!lines.contains(where: BrewCLIService.isExitStatusMarker))
     }
 }
+
+// 2.5.1 treated every Quit Apple event as the user asking to quit. Window
+// utilities send one when the last window closes, which took the app out of
+// the menu bar on every red-button click.
+struct QuitEventTests {
+    @Test func thirdPartyQuitIsNotExplicit() {
+        let r = AppDelegate.classifyQuit(senderBundleID: "com.sindresorhus.Supercharge-setapp", reason: 0)
+        #expect(!r.isQuit && !r.isSystemSessionEnd)
+        let unknown = AppDelegate.classifyQuit(senderBundleID: nil, reason: 0)
+        #expect(!unknown.isQuit && !unknown.isSystemSessionEnd)
+    }
+
+    @Test func dockQuitIsExplicit() {
+        let r = AppDelegate.classifyQuit(senderBundleID: "com.apple.dock", reason: 0)
+        #expect(r.isQuit && !r.isSystemSessionEnd)
+    }
+
+    @Test func logoutRestartAndShutdownAlwaysEndTheSession() {
+        for reason: OSType in [0x6C6F_676F, 0x726C_676F, 0x7265_7374, 0x7368_7574] {
+            #expect(AppDelegate.classifyQuit(senderBundleID: nil, reason: reason).isSystemSessionEnd)
+        }
+        #expect(AppDelegate.classifyQuit(senderBundleID: "com.apple.loginwindow", reason: 0).isSystemSessionEnd)
+    }
+}
