@@ -195,7 +195,7 @@ struct NotesView: View {
                             }
                         },
                         onOpen: {
-                            onPackageTapped?(item.token, .cask)
+                            onPackageTapped?(item.token, item.isFormula ? .formula : .cask)
                         }
                     )
                 }

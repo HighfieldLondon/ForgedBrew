@@ -7,6 +7,9 @@ nonisolated struct NotedCask: Identifiable, Sendable, Hashable {
     let token: String
     let displayName: String
     let note: String
+    // True when the note belongs to a formula, so the list opens the right
+    // detail page.
+    var isFormula: Bool = false
 
     var id: String { token }
 }

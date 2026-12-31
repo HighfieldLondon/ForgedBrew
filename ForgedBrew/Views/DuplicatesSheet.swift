@@ -187,6 +187,9 @@ struct DuplicateGroupRow: View {
     // copy (the purchase record itself is unaffected). Homebrew/manual copies
     // remove directly without this step.
     @State private var pendingAppStoreRemoval: DuplicateInstall? = nil
+    // A Homebrew copy awaiting confirmation: brew uninstall is not recoverable
+    // from the Trash, so it gets its own prompt.
+    @State private var pendingHomebrewRemoval: DuplicateInstall? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -245,6 +248,22 @@ struct DuplicateGroupRow: View {
             Button("Cancel", role: .cancel) { pendingAppStoreRemoval = nil }
         } message: { _ in
             Text("This moves the App Store copy to the Trash so you can recover it if needed. Your purchase stays in your Apple account \u{2014} you can re-download it from the App Store any time.")
+        }
+        .alert(
+            "Uninstall the Homebrew copy?",
+            isPresented: Binding(
+                get: { pendingHomebrewRemoval != nil },
+                set: { if !$0 { pendingHomebrewRemoval = nil } }
+            ),
+            presenting: pendingHomebrewRemoval
+        ) { install in
+            Button("Uninstall", role: .destructive) {
+                performRemove(install)
+                pendingHomebrewRemoval = nil
+            }
+            Button("Cancel", role: .cancel) { pendingHomebrewRemoval = nil }
+        } message: { _ in
+            Text("Homebrew will uninstall this copy. It is not moved to the Trash, so getting it back means installing it again.")
         }
     }
 
@@ -341,9 +360,13 @@ struct DuplicateGroupRow: View {
     // Routes a Remove tap: App Store copies stage a confirmation first (they're
     // purchased); every other source removes immediately.
     private func requestRemove(_ install: DuplicateInstall) {
-        if install.source.needsRemovalConfirmation {
+        switch install.source {
+        case .appStore:
             pendingAppStoreRemoval = install
-        } else {
+        case .homebrewCask, .homebrewFormula:
+            pendingHomebrewRemoval = install
+        case .manualOnDisk:
+            // Moved to the Trash, so it stays a one-click, recoverable action.
             performRemove(install)
         }
     }

@@ -1298,12 +1298,19 @@ struct MaintenanceView: View {
             description: cacheCleanupDescription,
             onRun: {
                 await metrics.loadCacheSize(cli: appData.cli)
+                // Measure the "after" size once cleanup has FINISHED. It used to
+                // be measured 1.5 seconds after starting, mid-cleanup.
                 let stream = await appData.cli.deepCleanup()
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    await metrics.refreshCacheAfterCleanup(cli: appData.cli)
+                return AsyncStream<String> { continuation in
+                    let relay = Task { @MainActor in
+                        for await line in stream { continuation.yield(line) }
+                        await metrics.refreshCacheAfterCleanup(cli: appData.cli)
+                        continuation.finish()
+                    }
+                    continuation.onTermination = { termination in
+                        if case .cancelled = termination { relay.cancel() }
+                    }
                 }
-                return stream
             },
             resultSummary: { Self.cleanupSummary($0) },
             primaryTitle: "Clean Up",
@@ -1420,6 +1427,9 @@ struct MaintenanceView: View {
             if r.vulnerableCount > 0 {
                 let pkg = r.vulnerableCount == 1 ? "package" : "packages"
                 return "\(r.vulnerableCount) \(pkg) with known CVEs"
+            } else if r.errorCount > 0 {
+                let pkg = r.errorCount == 1 ? "package" : "packages"
+                return "\(r.errorCount) \(pkg) couldn't be checked. Scan again when online"
             } else {
                 return "No known vulnerabilities found"
             }
@@ -1752,6 +1762,12 @@ struct MaintenanceView: View {
     // "==> This operation has freed approximately 1.2GB of disk space."
     // Surface that figure; otherwise report a tidy generic result.
     static func cleanupSummary(_ lines: [String]) -> String {
+        // A failed cleanup must not read as "already clean".
+        if let errorLine = lines.first(where: {
+            $0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("error:")
+        }) {
+            return "Cleanup hit a problem. " + errorLine.trimmingCharacters(in: .whitespaces)
+        }
         for line in lines {
             let l = line.lowercased()
             if l.contains("freed"), let range = l.range(of: "approximately") {
@@ -2258,6 +2274,7 @@ struct QuarantineSheet: View {
     let cli: BrewCLIService
     @Environment(\.dismiss) private var dismiss
     @State private var selection = Set<String>()
+    @State private var confirmRemoveAll = false
     private var allSelected: Bool {
         !metrics.quarantinedItems.isEmpty &&
         selection.count == metrics.quarantinedItems.count
@@ -2295,16 +2312,27 @@ struct QuarantineSheet: View {
             // Top action bar: remove-from-all + select-all toggle
             HStack(spacing: 12) {
                 Button {
-                    let paths = metrics.quarantinedItems.map(\.path)
-                    Task {
-                        await metrics.removeQuarantine(paths: paths, cli: cli)
-                        selection.removeAll()
-                    }
+                    confirmRemoveAll = true
                 } label: {
                     Text("Remove quarantine from all files")
                 }
                 .buttonStyle(PillActionButtonStyle())
                 .disabled(busy || metrics.quarantinedItems.isEmpty)
+                .alert(
+                    "Remove quarantine from all \(metrics.quarantinedItems.count) files?",
+                    isPresented: $confirmRemoveAll
+                ) {
+                    Button("Remove from All", role: .destructive) {
+                        let paths = metrics.quarantinedItems.map(\.path)
+                        Task {
+                            await metrics.removeQuarantine(paths: paths, cli: cli)
+                            selection.removeAll()
+                        }
+                    }
+                    Button("Cancel", role: .cancel) { }
+                } message: {
+                    Text("macOS will no longer run its first-launch check on these apps. Only do this for apps you trust.")
+                }
 
                 Spacer()
 

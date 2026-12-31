@@ -553,6 +553,12 @@ final class AppDataService {
         installTasks[token] != nil
     }
 
+    // How many installs, updates or uninstalls are running right now. The quit
+    // handler asks before letting the app exit underneath them.
+    var operationsInFlightCount: Int {
+        installTasks.count
+    }
+
     // In-memory source of truth for the UI's favorite state. Seeded from the
     // favorites table at launch (loadFavorites) and kept in sync by
     // toggleFavorite, which also persists to the DB.
@@ -817,16 +823,28 @@ final class AppDataService {
             isRunningFullMaintenance = true
 
             fullMaintenanceStatus = "Updating Homebrew…"
-            for await _ in await cli.updateBrew() { }
+            var updateFailed = false
+            for await line in await cli.updateBrew() {
+                if line.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("error:") {
+                    updateFailed = true
+                }
+            }
 
             fullMaintenanceStatus = "Checking for updates…"
             await refreshInstalled()
+
+            // If Homebrew couldn't update (offline, say) the package data is
+            // stale, so "everything up to date" would be a guess. Say so.
+            if updateFailed || lastError != nil {
+                showTransientMaintenanceStatus("Couldn't check for updates. Try again when online.")
+                return
+            }
 
             let outdated = outdatedExcludingParked()
             if outdated.isEmpty {
                 fullMaintenanceStatus = "Purging cache…"
                 for await _ in await cli.deepCleanup() { }
-                fullMaintenanceStatus = "Cache purged — everything up to date"
+                showTransientMaintenanceStatus("Cache purged — everything up to date")
             } else {
                 let n = outdated.count
                 fullMaintenanceStatus = "Updating \(n) package\(n == 1 ? "" : "s")…"
@@ -841,6 +859,18 @@ final class AppDataService {
             }
         }
         fullMaintenanceTask = task
+    }
+
+    // Shows a closing status for the sweep, then clears it. It used to stay
+    // until the next sweep, overriding the popover header even after new
+    // updates arrived.
+    private func showTransientMaintenanceStatus(_ text: String) {
+        fullMaintenanceStatus = text
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard let self, self.fullMaintenanceStatus == text else { return }
+            self.fullMaintenanceStatus = nil
+        }
     }
 
     // True while the brew update / purge steps of the sweep above are running.
@@ -860,11 +890,22 @@ final class AppDataService {
     // can drive it without the view being on screen.
     func refreshAppUpdates() async {
         guard !AppUpdateService.shared.homebrewOnly else { return }
-        let managed = (try? await cli.installedCaskAppBundles()) ?? []
+        guard let managed = await homebrewManagedAppBundles() else { return }
         let managedPaths = Set(managed.map {
             URL(fileURLWithPath: $0.appPath).resolvingSymlinksInPath().path
         })
         await AppUpdateService.shared.scan(managedAppPaths: managedPaths, casks: casks)
+    }
+
+    // The app bundles Homebrew manages, for excluding them from the Other Apps
+    // scan. Returns nil when Homebrew is installed but the query failed: a
+    // failure used to be read as "Homebrew manages nothing", which listed every
+    // cask app under Other Apps with an Uninstall button that bypassed brew.
+    // The caller then keeps its previous results. With no Homebrew at all,
+    // nothing is managed, so that case returns an empty list.
+    func homebrewManagedAppBundles() async -> [(token: String, appPath: String)]? {
+        guard cli.isInstalled else { return [] }
+        return try? await cli.installedCaskAppBundles()
     }
 
     // MARK: - Adopt a non-Homebrew app
@@ -935,7 +976,7 @@ final class AppDataService {
     // change so the sidebar badge stays accurate.
     func loadNotesAndTagsCount() async {
         do {
-            let notes = try await db.fetchAllNotes()
+            let notes = try await db.fetchNotedItems()
             let tags = try await db.fetchTags()
             notesAndTagsCount = notes.count + tags.count
         } catch {
@@ -1053,14 +1094,7 @@ final class AppDataService {
     // first), for the NotesView list.
     func fetchNotedCasks() async -> [NotedCask] {
         do {
-            let pairs = try await db.fetchAllNotes()
-            return pairs.map { pair in
-                NotedCask(
-                    token: pair.cask.token,
-                    displayName: pair.cask.displayName,
-                    note: pair.note
-                )
-            }
+            return try await db.fetchNotedItems()
         } catch {
             lastError = error.localizedDescription
             return []
@@ -1528,13 +1562,18 @@ final class AppDataService {
             xcodeLicenseRequired = false
 
             let outdatedCaskTokens = Set(outdatedOutput.casks.map { $0.token })
-            let outdatedFormulaNames = Set(outdatedOutput.formulae.map { $0.name })
+            // Pinned formulae are left out: brew lists them as outdated but
+            // refuses to upgrade them, so they showed as an update that failed
+            // every time and a badge count that never cleared.
+            let outdatedFormulaNames = Set(
+                outdatedOutput.formulae.filter { !$0.pinned }.map { $0.shortName }
+            )
             let outdatedCaskByToken = Dictionary(
                 outdatedOutput.casks.map { ($0.token, $0) },
                 uniquingKeysWith: { first, _ in first }
             )
             let outdatedFormulaByName = Dictionary(
-                outdatedOutput.formulae.map { ($0.name, $0) },
+                outdatedOutput.formulae.filter { !$0.pinned }.map { ($0.shortName, $0) },
                 uniquingKeysWith: { first, _ in first }
             )
 
@@ -1633,7 +1672,13 @@ final class AppDataService {
 
             try await db.saveInstalled(packages)
             installedPackages = packages
-            installedByToken = Dictionary(uniqueKeysWithValues: packages.map { ($0.token, $0) })
+            // A cask and a formula can share a token (possible with third-party
+            // taps). uniqueKeysWithValues trapped on that, crashing at every
+            // refresh. Casks are listed first and win the shared slot.
+            installedByToken = Dictionary(
+                packages.map { ($0.token, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
 
             // Index installed packages into Spotlight (best-effort, enriched with
             // catalog metadata for display names + descriptions).
@@ -2388,7 +2433,8 @@ final class AppDataService {
             isFormula: false,
             isUpgrade: (verb == "update"),
             zap: false,
-            kind: .install,
+            // So the sheet says "remove", not "install", for an uninstall.
+            kind: (verb == "remove" || verb == "uninstall") ? .uninstall : .install,
             isContinuation: true
         )
         return await withTaskCancellationHandler {
@@ -2398,6 +2444,13 @@ final class AppDataService {
                 // password yields the entered value on success or nil on cancel.
                 queuedSudoOperations[request.id] = { [weak self] in
                     continuation.resume(returning: self?.sessionSudoPassword)
+                }
+                // Only one request can be on screen. If another is still
+                // waiting, release it (as a cancel) before replacing it;
+                // overwriting it left its caller suspended forever.
+                if let existing = currentSudoRequest, existing.id != request.id,
+                   let op = queuedSudoOperations.removeValue(forKey: existing.id) {
+                    op()
                 }
                 currentSudoRequest = request
             }
@@ -2707,7 +2760,9 @@ final class AppDataService {
         // the real cause. brew indents continuation lines, so for the writable
         // -directories error we additionally fold in the first directory it
         // names to make the message actionable.
+        // brew's own error line beats the generic exit-status line run() adds.
         if let idx = all.lastIndex(where: {
+            guard !BrewCLIService.isExitStatusMarker($0) else { return false }
             let l = $0.trimmingCharacters(in: .whitespaces).lowercased()
             return l.hasPrefix("error:") || l.hasPrefix("fatal:")
                 || l.contains("installation failed") || l.contains("failed to")
@@ -2721,10 +2776,18 @@ final class AppDataService {
             }
             return line
         }
+        // No explicit error line: brew exited non-zero without saying why. Show
+        // its last real output, then the status line as a last resort.
         return all.reversed().first(where: {
             !$0.trimmingCharacters(in: .whitespaces).isEmpty
-        })?.trimmingCharacters(in: .whitespaces) ?? "Operation failed"
+                && !BrewCLIService.isExitStatusMarker($0)
+        })?.trimmingCharacters(in: .whitespaces)
+            ?? all.last?.trimmingCharacters(in: .whitespaces)
+            ?? "Operation failed"
     }
+
+    // Part of the log line written just before a forced-reinstall retry.
+    private static let reinstallRetryMarker = "retrying with a forced reinstall"
 
     private func logIndicatesFailure(token: String) -> Bool {
         // brew prints real failures with an `Error:` prefix (or `fatal:`), often
@@ -2740,12 +2803,19 @@ final class AppDataService {
         // HUD showed nothing. We still require the explicit `error:`/`fatal:`
         // prefix (not a bare "error" substring) to avoid false positives like a
         // package named "error-prone" or a "0 errors" summary line.
-        let all = (installProgress[token]?.log ?? [])
+        var all = (installProgress[token]?.log ?? [])
+        // After a forced-reinstall retry, only the retry's own output counts:
+        // the first attempt's error lines are still in the log above it.
+        if let retryStart = all.lastIndex(where: { $0.contains(Self.reinstallRetryMarker) }) {
+            all = Array(all[(retryStart + 1)...])
+        }
         for raw in all {
             let line = raw.trimmingCharacters(in: .whitespaces).lowercased()
+            // No bare "failed to" match any more: brew prints that in harmless
+            // warnings, which marked good installs as failed. A real failure
+            // exits non-zero, and run() turns that into an `Error:` line.
             if line.hasPrefix("error:") || line.hasPrefix("fatal:")
-                || line.contains("installation failed")
-                || line.contains("failed to") {
+                || line.contains("installation failed") {
                 return true
             }
         }
@@ -2780,6 +2850,9 @@ final class AppDataService {
             // Any OTHER hard error means the failure isn't (only) the rmdir one,
             // so a forced reinstall wouldn't necessarily fix it — don't claim it.
             let trimmed = line.trimmingCharacters(in: .whitespaces)
+            // The exit-status line follows every failed run, so it says nothing
+            // about whether there was a second, unrelated error.
+            if trimmed.hasPrefix(BrewCLIService.exitStatusMarker.lowercased()) { continue }
             if (trimmed.hasPrefix("error:") || trimmed.hasPrefix("fatal:")
                 || trimmed.contains("installation failed")
                 || trimmed.contains("failed to"))
@@ -2851,8 +2924,11 @@ final class AppDataService {
         }
         installTasks[token] = nil
 
+        // A failure stays up long enough to read (and to reach Show Logs);
+        // a success fades quickly.
+        let displaySeconds: UInt64 = failure == nil ? 4 : 20
         Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(nanoseconds: displaySeconds * 1_000_000_000)
             guard let self else { return }
             // Only clear if no NEW operation started for this token in the meantime.
             if self.installTasks[token] == nil {
@@ -2866,6 +2942,16 @@ final class AppDataService {
     // error. Gives a durable record of the exact failure (brew's full streamed
     // output, including any `Error:` / `rmdir.sh ... exited with` lines) that the
     // in-memory progress entry would otherwise drop after its brief display.
+    // Opens the failure-log folder in Finder (creating it if nothing has
+    // failed yet, so the button never does nothing).
+    nonisolated static func revealFailureLogs() {
+        let fm = FileManager.default
+        guard let logsDir = fm.urls(for: .libraryDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Logs/ForgedBrew", isDirectory: true) else { return }
+        try? fm.createDirectory(at: logsDir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(logsDir)
+    }
+
     private func writeFailureLog(token: String, failure: String) {
         let lines = installProgress[token]?.log ?? []
         guard !lines.isEmpty else { return }
@@ -2911,13 +2997,13 @@ final class AppDataService {
     // Returns Brewfile text for the current installed packages (for on-screen
     // preview). Pure formatting; no I/O.
     func brewfilePreview() -> String {
-        BrewfileService.generate(from: installedPackages)
+        BrewfileService.generate(from: installedPackages, taps: taps.map(\.name))
     }
 
     // Writes a Brewfile for the current installed packages to `url`.
     // Throws on write failure so the caller can surface it.
     func exportBrewfile(to url: URL) throws {
-        let text = BrewfileService.generate(from: installedPackages)
+        let text = BrewfileService.generate(from: installedPackages, taps: taps.map(\.name))
         try text.write(to: url, atomically: true, encoding: .utf8)
     }
 
@@ -2951,6 +3037,28 @@ final class AppDataService {
 
                 continuation.yield("Found \(installable.count) package(s) to install.")
 
+                // Add the file's taps first, so packages that live in a
+                // third-party tap can be found. Built-in taps need nothing.
+                for tap in entries where tap.kind == .tap {
+                    if Task.isCancelled { break }
+                    let name = tap.name.lowercased()
+                    guard !BrewfileService.builtInTaps.contains(name) else { continue }
+                    guard BrewfileService.isValidTapName(name) else {
+                        continuation.yield("Skipping tap \"\(tap.name)\": not a valid user/repo name.")
+                        continue
+                    }
+                    continuation.yield("")
+                    continuation.yield("==> Adding tap \(name)")
+                    let result = await cli.addTap(name)
+                    if !result.success {
+                        continuation.yield("Warning: could not add tap \(name). \(result.message)")
+                    }
+                }
+
+                // Casks that install a .pkg need the admin password. Use the one
+                // already entered this session, if any.
+                let sudoPassword = self.currentSessionSudoPassword
+
                 for entry in installable {
                     if Task.isCancelled { break }
                     let label = entry.kind == .cask ? "cask" : "formula"
@@ -2960,9 +3068,9 @@ final class AppDataService {
                     let source: AsyncStream<String>
                     switch entry.kind {
                     case .cask:
-                        source = await cli.install(cask: entry.name)
+                        source = await cli.install(cask: entry.name, sudoPassword: sudoPassword)
                     case .brew:
-                        source = await cli.installFormula(entry.name)
+                        source = await cli.installFormula(entry.name, sudoPassword: sudoPassword)
                     case .tap:
                         continue
                     }
@@ -2987,13 +3095,17 @@ final class AppDataService {
                     }
                 }
 
+                // Refresh BEFORE finishing: finishing the stream used to cancel
+                // this very task, so the refresh that followed was thrown away
+                // and the Installed list stayed stale after an import.
+                await self.refreshInstalled()
+                await self.loadTaps()
                 continuation.yield("")
                 continuation.yield("Done.")
                 continuation.finish()
-                await self.refreshInstalled()
             }
-            continuation.onTermination = { _ in
-                task.cancel()
+            continuation.onTermination = { termination in
+                if case .cancelled = termination { task.cancel() }
             }
         }
     }
@@ -3028,8 +3140,10 @@ final class AppDataService {
                 }
                 await self.refreshInstalled()
             }
-            continuation.onTermination = { _ in
-                task.cancel()
+            // Only a real cancellation stops the task. A normal finish also
+            // lands here, and cancelling then aborted the refresh just above.
+            continuation.onTermination = { termination in
+                if case .cancelled = termination { task.cancel() }
             }
         }
     }

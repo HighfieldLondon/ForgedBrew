@@ -115,6 +115,8 @@ struct BrewfileView: View {
             .padding(20)
         }
         .task {
+            // The export lists the user's taps, so make sure they're loaded.
+            if appData.taps.isEmpty { await appData.loadTaps() }
             previewText = appData.brewfilePreview()
         }
     }
@@ -158,9 +160,12 @@ struct BrewfileView: View {
     // empty Brewfile, or a brew "Error: …" line).
     private var importFailed: String? {
         if let err = importLog.last(where: {
-            $0.localizedCaseInsensitiveContains("error:") ||
-            $0.hasPrefix("Error reading Brewfile") ||
-            $0.hasPrefix("No formulae or casks")
+            // brew's own message, not the generic exit-status line after it.
+            !BrewCLIService.isExitStatusMarker($0) && (
+                $0.localizedCaseInsensitiveContains("error:") ||
+                $0.hasPrefix("Error reading Brewfile") ||
+                $0.hasPrefix("No formulae or casks")
+            )
         }) {
             return err
         }
@@ -279,7 +284,15 @@ struct BrewfileView: View {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Brewfile"
         if panel.runModal() == .OK, let url = panel.url {
-            try? appData.exportBrewfile(to: url)
+            do {
+                try appData.exportBrewfile(to: url)
+            } catch {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Couldn't save the Brewfile"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+            }
         }
     }
 

@@ -283,10 +283,12 @@ final class StartupSettings {
     func relaunch() {
         let bundlePath = Bundle.main.bundlePath
         let pid = ProcessInfo.processInfo.processIdentifier
-        // App bundle paths can't contain a single quote, so single-quoting is safe.
+        // A path CAN contain a single quote (a folder named "Rich's Apps"), so
+        // escape it for the single-quoted shell string.
+        let quotedPath = "'" + bundlePath.replacingOccurrences(of: "'", with: "'\\''") + "'"
         let script =
             "while /bin/kill -0 \(pid) >/dev/null 2>&1; do /bin/sleep 0.1; done; "
-            + "/usr/bin/open '\(bundlePath)'"
+            + "/usr/bin/open \(quotedPath)"
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
         task.arguments = ["-c", script]

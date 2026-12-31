@@ -319,6 +319,14 @@ struct InstallHUD: View {
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
+                    // Every failure's full brew output is saved to a log file;
+                    // this is the way to reach it.
+                    Button("Show Logs") {
+                        AppDataService.revealFailureLogs()
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 11))
+                    .help("Open the folder holding the full Homebrew output for failed operations")
                 }
             }
         }
@@ -1159,6 +1167,8 @@ struct DetailView: View {
     @State private var isHeaderHovered = false
     // Drives the back button hover highlight.
     @State private var isBackHovered = false
+    // Drives the "Uninstall …?" confirmation for the detail page's button.
+    @State private var confirmUninstall = false
 
     // A single Equatable snapshot of THIS cask's installed state, so .onChange
     // re-syncs the button whenever presence/version/outdated changes — even when
@@ -1313,8 +1323,10 @@ struct DetailView: View {
             // launch. load() below will only ever UPGRADE this to installed; it
             // never downgrades what we set here.
             viewModel.syncInstalledState(from: appData)
-            await viewModel.load(db: appData.db, api: appData.api)
+            // The note is a local read: load it BEFORE the slow network pass so
+            // the editor never shows an existing note as empty.
             await viewModel.loadNote(db: appData.db)
+            await viewModel.load(db: appData.db, api: appData.api)
             // Re-sync from the shared installed set in case an install/uninstall
             // (possibly started from another view) completed while we were away.
             viewModel.syncInstalledState(from: appData)
@@ -1493,9 +1505,20 @@ struct DetailView: View {
                         systemImage: "trash",
                         tint: ActionColors.destructive
                     ) {
-                        viewModel.startUninstall(appData: appData)
+                        confirmUninstall = true
                     }
                     .disabled(appData.isOperationInFlight(token: cask.token))
+                    // Uninstalling used to run on a single click here once the
+                    // session password was cached. Ask first, as the Installed
+                    // list does, and say how this differs from its clean uninstall.
+                    .alert("Uninstall \(cask.displayName)?", isPresented: $confirmUninstall) {
+                        Button("Uninstall", role: .destructive) {
+                            viewModel.startUninstall(appData: appData)
+                        }
+                        Button("Cancel", role: .cancel) { }
+                    } message: {
+                        Text("This removes the app but keeps its settings and support files. To remove those too, uninstall it from the Installed list instead.")
+                    }
                 }
             }
 
@@ -1817,6 +1840,13 @@ struct DetailView: View {
                     RoundedRectangle(cornerRadius: 8)
                         .strokeBorder(.separator, lineWidth: 0.5)
                 )
+                .disabled(!viewModel.noteLoaded)
+            if let noteError = viewModel.noteError {
+                Text(noteError)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 8) {
                 Spacer()
                 if !viewModel.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1840,6 +1870,7 @@ struct DetailView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .disabled(!viewModel.noteLoaded)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: viewModel.noteJustSaved)

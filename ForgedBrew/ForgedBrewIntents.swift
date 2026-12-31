@@ -58,6 +58,12 @@ struct InstallCaskIntent: AppIntent {
         guard !trimmed.isEmpty else {
             return .result(dialog: IntentDialog("Please provide a cask token to install."))
         }
+        // The token goes to `brew install --cask` as an argument. Accept only
+        // a real token shape (optionally tap-qualified), so input from a
+        // Shortcut can never be read by brew as a flag, a path or a URL.
+        guard Self.isValidCaskToken(trimmed) else {
+            return .result(dialog: IntentDialog("\"\(trimmed)\" isn't a valid cask token."))
+        }
 
         let appData = AppDataService.shared
 
@@ -100,6 +106,21 @@ struct InstallCaskIntent: AppIntent {
 // cask token. Used as the follow-through for Shortcuts/Siri and as the tap
 // target for catalog deep-links. Honors the product's in-app-navigation rule:
 // it opens the detail card inside ForgedBrew rather than launching the browser.
+extension InstallCaskIntent {
+    // Lowercase letters, digits and - _ . + @, starting with a letter or digit;
+    // optionally prefixed with "user/tap/".
+    nonisolated static func isValidCaskToken(_ token: String) -> Bool {
+        let parts = token.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 1 || parts.count == 3 else { return false }
+        return parts.allSatisfy { part in
+            guard let first = part.first, first.isASCII, first.isLetter || first.isNumber else { return false }
+            return part.allSatisfy { ch in
+                ch.isASCII && (ch.isLetter || ch.isNumber || "-_.+@".contains(ch))
+            }
+        }
+    }
+}
+
 struct OpenCaskIntent: AppIntent {
     static var title: LocalizedStringResource = "Open Cask"
     static var description = IntentDescription(

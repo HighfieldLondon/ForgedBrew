@@ -200,21 +200,26 @@ actor BrewCLIService {
         let pwBytes = Data((password + "\n").utf8)
         // Helper: prefer the file (reliable under env_reset); fall back to the
         // env var if for some reason the file is missing.
+        // The file is the only channel. The password used to ride along in an
+        // environment variable too, but brew scrubs its environment so the
+        // variable never reached sudo, and it left the password readable by
+        // any process of mine via `ps eww`.
         let body = """
         #!/bin/sh
         if [ -f "\(pwURL.path)" ]; then
           cat "\(pwURL.path)"
-        elif [ -n "$FORGEDBREW_ASKPASS_PASSWORD" ]; then
-          printf '%s\\n' "$FORGEDBREW_ASKPASS_PASSWORD"
         fi
         """
         do {
-            // Write the password file first, locked down to owner-only.
-            try pwBytes.write(to: pwURL, options: .atomic)
-            try FileManager.default.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: pwURL.path
-            )
+            // Create the password file owner-only from the first byte, so it is
+            // never readable under the default umask even for an instant.
+            guard FileManager.default.createFile(
+                atPath: pwURL.path,
+                contents: pwBytes,
+                attributes: [.posixPermissions: 0o600]
+            ) else {
+                return nil
+            }
             // Then the helper script, owner read/write/execute only.
             try body.write(to: scriptURL, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes(
@@ -225,7 +230,57 @@ actor BrewCLIService {
         } catch {
             // Best-effort cleanup if we got partway.
             try? FileManager.default.removeItem(at: pwURL)
+            try? FileManager.default.removeItem(at: scriptURL)
             return nil
+        }
+    }
+
+    // Deletes any askpass helper files left in the temp dir. A run normally
+    // removes its own files when it ends, but a crash or a quit mid-operation
+    // skips that and would leave the admin password on disk. Called at launch
+    // and at quit, when no operation of this process can still need them.
+    nonisolated static func sweepAskpassLeftovers() {
+        let dir = NSTemporaryDirectory()
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return }
+        for name in names
+        where name.hasPrefix("forgedbrew-askpass-") || name.hasPrefix("forgedbrew-tg-askpass-") {
+            try? FileManager.default.removeItem(atPath: (dir as NSString).appendingPathComponent(name))
+        }
+    }
+
+    // The line run() appends when brew exits with a non-zero status. It starts
+    // with "Error:" so every existing failure check picks it up; callers that
+    // show a message prefer brew's own error line over this one.
+    nonisolated static let exitStatusMarker = "Error: Homebrew exited with status"
+
+    nonisolated static func isExitStatusMarker(_ line: String) -> Bool {
+        line.trimmingCharacters(in: .whitespaces).hasPrefix(exitStatusMarker)
+    }
+
+    // Shared between the pipe-EOF and process-exit callbacks of one run, which
+    // fire on different threads in either order.
+    private final class ExitState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sawEOF = false
+        private var status: Int32?
+
+        // Returns the exit status if the process has already exited.
+        func markEOF() -> Int32? {
+            lock.lock(); defer { lock.unlock() }
+            sawEOF = true
+            return status
+        }
+
+        // Returns true if the pipe had already reached EOF.
+        func markExit(_ s: Int32) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            status = s
+            return sawEOF
+        }
+
+        var exitStatus: Int32? {
+            lock.lock(); defer { lock.unlock() }
+            return status
         }
     }
 
@@ -233,7 +288,16 @@ actor BrewCLIService {
     // askpass helper so any `sudo` step it performs (e.g. installing a `pkg`
     // cask like Microsoft Office) authenticates non-interactively instead of
     // hanging on a `Password:` prompt that has no TTY.
-    private func run(_ arguments: [String], sudoPassword: String?) async throws -> AsyncStream<String> {
+    //
+    // With `reportExitStatus`, a non-zero exit adds one final
+    // `exitStatusMarker` line, so a brew that died without printing `Error:`
+    // is still seen as a failure. Off for commands whose non-zero exit is
+    // routine (doctor with warnings, cleanup skipping a file).
+    private func run(
+        _ arguments: [String],
+        sudoPassword: String?,
+        reportExitStatus: Bool = true
+    ) async throws -> AsyncStream<String> {
         let path = try brewPath
         let askpass = sudoPassword.flatMap { BrewCLIService.writeAskpassAssets(password: $0) }
 
@@ -263,9 +327,8 @@ actor BrewCLIService {
             // `sudo -A`; the helper script feeds back the password. The reliable
             // channel is the password file the helper reads (survives sudo's
             // env_reset); the env var is a best-effort fast path only.
-            if let password = sudoPassword, let askpass {
+            if sudoPassword != nil, let askpass {
                 env["SUDO_ASKPASS"] = askpass.scriptPath
-                env["FORGEDBREW_ASKPASS_PASSWORD"] = password
                 // Belt and suspenders: tell brew not to auto-update mid-run and
                 // to avoid env hints cluttering the log.
                 env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
@@ -277,9 +340,13 @@ actor BrewCLIService {
             // or failure). Called from both the termination handler and the
             // run-failure path so the secret never lingers on disk.
             let pwFilePath = askpass?.passwordFilePath
+            let askpassScriptPath = askpass?.scriptPath
             let wipePasswordFile: () -> Void = {
                 if let pwFilePath {
                     try? FileManager.default.removeItem(atPath: pwFilePath)
+                }
+                if let askpassScriptPath {
+                    try? FileManager.default.removeItem(atPath: askpassScriptPath)
                 }
             }
 
@@ -297,6 +364,17 @@ actor BrewCLIService {
                 wipePasswordFile()
                 release()
                 continuation.finish()
+            }
+
+            // Normal completion needs BOTH the pipe's EOF (all output read) and
+            // the process exit (status known). Whichever arrives second calls
+            // this; it reports a non-zero status, then finishes.
+            let exitState = ExitState()
+            let complete: @Sendable () -> Void = {
+                if reportExitStatus, let status = exitState.exitStatus, status != 0 {
+                    continuation.yield("\(BrewCLIService.exitStatusMarker) \(status).")
+                }
+                finishStream()
             }
 
             // Reassembles brew's output into whole lines. brew writes faster than
@@ -326,7 +404,8 @@ actor BrewCLIService {
                     // then finish. (The termination handler is the backstop, but
                     // EOF normally beats it.)
                     if let tail = lineBuffer.flush() { emit(tail) }
-                    finishStream()
+                    handle.readabilityHandler = nil
+                    if exitState.markEOF() != nil { complete() }
                     return
                 }
                 for line in lineBuffer.appendAndExtractLines(data) {
@@ -342,8 +421,17 @@ actor BrewCLIService {
             // pipe here (the readabilityHandler owns it on its serial queue),
             // we just guarantee teardown. finishStream() is OneShot-guarded, so
             // when EOF already finished the stream this is a no-op.
-            process.terminationHandler = { _ in
-                finishStream()
+            process.terminationHandler = { proc in
+                if exitState.markExit(proc.terminationStatus) {
+                    complete()
+                } else {
+                    // Output is still draining. Give it a moment, then finish
+                    // regardless: a grandchild that inherited the pipe could
+                    // hold it open long after brew itself has gone.
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) {
+                        complete()
+                    }
+                }
             }
 
             // Consumer cancellation path. When the downstream stream is torn down
@@ -375,6 +463,7 @@ actor BrewCLIService {
             do {
                 try process.run()
             } catch {
+                continuation.yield("Error: Could not start Homebrew: \(error.localizedDescription)")
                 finishStream()
             }
         }
@@ -665,7 +754,7 @@ actor BrewCLIService {
 
     func doctor() async -> AsyncStream<String> {
         do {
-            return try await run(["doctor"])
+            return try await run(["doctor"], sudoPassword: nil, reportExitStatus: false)
         } catch {
             return AsyncStream<String> { continuation in
                 continuation.yield("Error: \(error.localizedDescription)")
@@ -693,7 +782,7 @@ actor BrewCLIService {
     // reclaimable-by-cleanup. `-v` makes the log show exactly what was freed.
     func normalCleanup() async -> AsyncStream<String> {
         do {
-            return try await run(["cleanup", "-v"])
+            return try await run(["cleanup", "-v"], sudoPassword: nil, reportExitStatus: false)
         } catch {
             return AsyncStream<String> { continuation in
                 continuation.yield("Error: \(error.localizedDescription)")
@@ -704,7 +793,7 @@ actor BrewCLIService {
 
     func deepCleanup() async -> AsyncStream<String> {
         do {
-            return try await run(["cleanup", "--prune=all", "-s", "-v"])
+            return try await run(["cleanup", "--prune=all", "-s", "-v"], sudoPassword: nil, reportExitStatus: false)
         } catch {
             return AsyncStream<String> { continuation in
                 continuation.yield("Error: \(error.localizedDescription)")
@@ -1452,6 +1541,20 @@ func brewVersion() async throws -> String {
     // covering BOTH formulae and casks. Packages we can't map to a repo are
     // still returned (repoURL == nil) so the UI can honestly report them as
     // "not checked" rather than silently dropping them.
+    // The version to ask OSV about: what is INSTALLED, not the catalog's latest.
+    // Asking about the latest reported an outdated, vulnerable package as clean.
+    // Homebrew's "_N" rebuild suffix is dropped because upstream tags have none.
+    nonisolated static func versionToScan(installed: String?, latest: String?) -> String {
+        let chosen = (installed?.isEmpty == false ? installed : latest) ?? ""
+        if let underscore = chosen.lastIndex(of: "_"),
+           chosen[chosen.index(after: underscore)...].allSatisfy(\.isNumber),
+           underscore != chosen.startIndex,
+           chosen.index(after: underscore) != chosen.endIndex {
+            return String(chosen[..<underscore])
+        }
+        return chosen
+    }
+
     func vulnerabilityScanTargets() async throws -> [VulnScanTarget] {
         let json = try await listInstalled()
         guard let data = json.data(using: .utf8) else { return [] }
@@ -1460,9 +1563,9 @@ func brewVersion() async throws -> String {
         var targets: [VulnScanTarget] = []
 
         for f in decoded.formulae {
-            let version = f.stableVersion
-                ?? f.installed.first?.version
-                ?? ""
+            let version = Self.versionToScan(
+                installed: f.installed.last?.version, latest: f.stableVersion
+            )
             guard !version.isEmpty else { continue }
             let repo = Self.githubRepoURL(
                 name: f.name,
@@ -1474,7 +1577,7 @@ func brewVersion() async throws -> String {
         }
 
         for c in decoded.casks {
-            let version = c.version ?? ""
+            let version = Self.versionToScan(installed: c.installedVersion, latest: c.version)
             guard !version.isEmpty else { continue }
             // Casks often carry a "version,build,uuid" string; OSV wants a clean
             // version. Take the first comma-separated component.
@@ -2162,7 +2265,9 @@ func brewVersion() async throws -> String {
                 ["-r", "-d", "com.apple.quarantine", path],
                 timeout: 30
             )
-            return true
+            // xattr -r exits non-zero when some nested file simply has no
+            // quarantine flag, so judge by the result: is the bundle clear now?
+            return await !isQuarantined(path: path)
         } catch {
             return false
         }
@@ -2212,14 +2317,16 @@ func brewVersion() async throws -> String {
         guard let askpass = BrewCLIService.writeAskpassAssets(password: sudoPassword) else {
             return XcodeLicenseResult(success: false, message: "Could not prepare the password helper.")
         }
-        defer { try? FileManager.default.removeItem(atPath: askpass.passwordFilePath) }
+        defer {
+            try? FileManager.default.removeItem(atPath: askpass.passwordFilePath)
+            try? FileManager.default.removeItem(atPath: askpass.scriptPath)
+        }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
         process.arguments = ["-A", "/usr/bin/xcodebuild", "-license", "accept"]
         var env = ProcessInfo.processInfo.environment
         env["SUDO_ASKPASS"] = askpass.scriptPath
-        env["FORGEDBREW_ASKPASS_PASSWORD"] = sudoPassword
         process.environment = env
 
         let pipe = Pipe()
@@ -2719,8 +2826,9 @@ func brewVersion() async throws -> String {
         let joined = lines.joined(separator: "\n").lowercased()
         if joined.contains("error") || joined.contains("failed")
             || joined.contains("permission denied") || joined.contains("cannot") {
-            let tail = lines.last(where: { $0.lowercased().contains("error") })
-                ?? lines.last ?? "Uninstall failed"
+            let tail = lines.last(where: {
+                $0.lowercased().contains("error") && !BrewCLIService.isExitStatusMarker($0)
+            }) ?? lines.last ?? "Uninstall failed"
             return tail.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return nil

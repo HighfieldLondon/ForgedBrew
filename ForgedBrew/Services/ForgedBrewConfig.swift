@@ -135,6 +135,8 @@ nonisolated struct ForgedBrewConfig: Sendable {
         ) else { return false }
         do {
             try out.write(to: url, options: .atomic)
+            // The file can hold an API key: owner-only.
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             return true
         } catch {
             return false

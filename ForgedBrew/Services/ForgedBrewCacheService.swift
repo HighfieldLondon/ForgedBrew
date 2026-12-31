@@ -237,13 +237,24 @@ actor ForgedBrewCacheService {
         let dest = thumbnailsRoot.appendingPathComponent("\(safeToken(token)).jpg")
         let noneMarker = thumbnailsRoot.appendingPathComponent("\(safeToken(token)).none")
 
-        guard let data = try? await downloadData(remoteURL),
-              let downscaled = downscaledJPEG(from: data, maxWidth: maxWidth, quality: jpegQuality),
-              (try? downscaled.write(to: dest, options: .atomic)) != nil
-        else {
+        // The "don't retry" marker is only for a definitive answer: the image
+        // doesn't exist, or isn't an image. A cancelled download (the card
+        // scrolled away) or a network failure used to write it too, which
+        // blanked the thumbnail for good until the cache was cleared.
+        let data: Data
+        do {
+            data = try await downloadData(remoteURL)
+        } catch {
+            if !Task.isCancelled, (error as? URLError)?.code == .fileDoesNotExist {
+                try? Data().write(to: noneMarker)
+            }
+            return nil
+        }
+        guard let downscaled = downscaledJPEG(from: data, maxWidth: maxWidth, quality: jpegQuality) else {
             try? Data().write(to: noneMarker)
             return nil
         }
+        guard (try? downscaled.write(to: dest, options: .atomic)) != nil else { return nil }
         return dest
     }
 
@@ -330,7 +341,9 @@ actor ForgedBrewCacheService {
         request.timeoutInterval = Self.screenshotDownloadTimeout
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw URLError(.badServerResponse)
+            // 404/410 mean "there is no such image"; anything else may be
+            // temporary (rate limit, server error).
+            throw URLError([404, 410].contains(http.statusCode) ? .fileDoesNotExist : .badServerResponse)
         }
         return data
     }

@@ -285,6 +285,12 @@ final class DetailViewModel {
 
     // User note for this cask (persisted in the userNotes table). Empty == no note.
     var note: String = ""
+    // False until the saved note has been read from the DB. The editor stays
+    // disabled until then: saving earlier replaced an existing note with
+    // whatever was in the (still empty) field.
+    var noteLoaded: Bool = false
+    // Set when a note couldn't be loaded or saved, shown under the editor.
+    var noteError: String? = nil
     // Briefly true right after a successful save, for transient UI feedback.
     var noteJustSaved: Bool = false
     // Briefly true right after the install command is copied, so the Copy
@@ -317,13 +323,29 @@ final class DetailViewModel {
 
     // Loads the saved note for this cask from the DB. Errors leave note = "".
     func loadNote(db: DatabaseManager) async {
-        note = (try? await db.fetchNote(token: cask.token)) ?? ""
+        // Don't clobber text the user has already started typing.
+        guard !noteLoaded else { return }
+        do {
+            note = try await db.fetchNote(token: cask.token) ?? ""
+            noteLoaded = true
+        } catch {
+            // Leave the editor locked: saving now could overwrite a note that
+            // exists but couldn't be read.
+            noteError = "Couldn't load your note: \(error.localizedDescription)"
+        }
     }
 
     // Persists the current note. An empty/whitespace note deletes the row
     // (DatabaseManager.saveNote handles that). Shows brief saved feedback.
     func saveNote(db: DatabaseManager) async {
-        try? await db.saveNote(token: cask.token, note: note)
+        guard noteLoaded else { return }
+        do {
+            try await db.saveNote(token: cask.token, note: note)
+            noteError = nil
+        } catch {
+            noteError = "Couldn't save your note: \(error.localizedDescription)"
+            return
+        }
         noteJustSaved = true
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         noteJustSaved = false

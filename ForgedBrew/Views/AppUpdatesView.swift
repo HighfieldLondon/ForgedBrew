@@ -302,7 +302,7 @@ struct AppUpdatesView: View {
 
     // Excludes Homebrew-managed app bundles, then scans everything else.
     private func rescan() async {
-        let managed = (try? await appData.cli.installedCaskAppBundles()) ?? []
+        guard let managed = await appData.homebrewManagedAppBundles() else { return }
         let managedPaths = Set(managed.map {
             URL(fileURLWithPath: $0.appPath).resolvingSymlinksInPath().path
         })
@@ -969,6 +969,13 @@ private struct UninstallAppButton: View {
                         appData.appUpdateProgress[bundleID]?.phase = .failed(message)
                         errorMessage = message
                         showError = true
+                        // Clear the failed state after a moment. It was never
+                        // cleared, so the row's Open/Ignore/Uninstall buttons
+                        // stayed hidden behind the error until relaunch.
+                        try? await Task.sleep(nanoseconds: 5_000_000_000)
+                        if case .failed = appData.appUpdateProgress[bundleID]?.phase {
+                            appData.appUpdateProgress[bundleID] = nil
+                        }
                     } else {
                         // Briefly show the success state, then let the parent
                         // rescan (the row leaves the list either way).

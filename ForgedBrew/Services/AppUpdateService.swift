@@ -337,7 +337,10 @@ final class AppUpdateService {
             }
             return
         }
-        if let url = update.updateURL {
+        // This URL comes from the other app's own update feed, so only ever
+        // hand a web link to the system. Anything else (a file: or custom
+        // scheme) falls through to revealing the app instead.
+        if let url = update.updateURL, ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
             NSWorkspace.shared.open(url)
         } else {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: update.appPath)])
@@ -382,8 +385,9 @@ final class AppUpdateService {
     // `sudoPassword` is the session admin password the view captures up-front
     // (exactly like a Homebrew install/uninstall). We first try to move the
     // bundle to the Trash without privileges; if that's denied because the app
-    // lives in a protected/root-owned location, we retry with `sudo rm -rf`
-    // using that password so the uninstall succeeds instead of erroring. An
+    // lives in a protected/root-owned location, we retry with a privileged
+    // move INTO the Trash using that password, so the app is still recoverable
+    // exactly as the confirmation dialog promises. It is never deleted. An
     // empty/nil password skips the privileged retry (the user cancelled the
     // prompt), so we simply surface the original error.
     @discardableResult
@@ -392,10 +396,8 @@ final class AppUpdateService {
         do {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
         } catch {
-            // Unprivileged trash failed — try a privileged delete if we have a
-            // password. (rm -rf is permanent rather than recoverable, but it's
-            // the only way to remove a root-owned bundle, and the user has
-            // already confirmed the uninstall and entered their password.)
+            // Unprivileged trash failed (typically a root-owned bundle). Retry
+            // as a privileged move into the Trash if we have a password.
             let password = (sudoPassword ?? "").isEmpty ? nil : sudoPassword
             guard let password else {
                 return error.localizedDescription
@@ -420,8 +422,9 @@ final class AppUpdateService {
         return nil
     }
 
-    // Privileged delete of a path via `sudo -S rm -rf`, feeding the password on
-    // stdin. Runs off the main actor. Returns nil on success or an error string.
+    // Privileged move of a path into the user's Trash via `sudo -S`, feeding the
+    // password on stdin. Nothing is deleted. Runs off the main actor. Returns
+    // nil on success or an error string.
     nonisolated static func sudoRemove(path: String, password: String) async -> String? {
         // Once-guard so the terminationHandler, the run-failure path, and the
         // timeout watchdog can race to resume but only the first wins.
@@ -429,7 +432,24 @@ final class AppUpdateService {
         return await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
-            process.arguments = ["-S", "-k", "/bin/rm", "-rf", path]
+            // Move to the Trash as root, then hand the bundle to the user so
+            // Finder can restore or empty it without another password. Paths are
+            // passed as positional arguments, never spliced into the script.
+            let trashDir = (NSHomeDirectory() as NSString).appendingPathComponent(".Trash")
+            let name = (path as NSString).lastPathComponent
+            var dest = (trashDir as NSString).appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: dest) {
+                let base = (name as NSString).deletingPathExtension
+                let ext = (name as NSString).pathExtension
+                let stamp = Int(Date().timeIntervalSince1970)
+                let unique = ext.isEmpty ? "\(base) \(stamp)" : "\(base) \(stamp).\(ext)"
+                dest = (trashDir as NSString).appendingPathComponent(unique)
+            }
+            process.arguments = [
+                "-S", "-k", "/bin/sh", "-c",
+                #"/bin/mv -f "$1" "$2" && /usr/sbin/chown -R "$3" "$2""#,
+                "sh", path, dest, String(getuid())
+            ]
 
             let stdinPipe = Pipe()
             let errPipe = Pipe()
@@ -451,8 +471,8 @@ final class AppUpdateService {
                         .replacingOccurrences(of: "Password:", with: "")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     continuation.resume(returning: cleaned.isEmpty
-                        ? "The app couldn't be removed (permission denied)."
-                        : cleaned)
+                        ? "The app couldn't be moved to the Trash (permission denied)."
+                        : cleaned + " ForgedBrew may need Full Disk Access to move this app to the Trash.")
                 }
             }
             do {
@@ -464,7 +484,7 @@ final class AppUpdateService {
                 return
             }
             // Watchdog armed BEFORE the (blocking) stdin write, so even a sudo that
-            // never drains stdin — or a `rm -rf` wedged on a stale network mount —
+            // never drains stdin — or a move wedged on a stale network mount —
             // can't leave this continuation suspended forever. Escalate
             // SIGTERM → SIGKILL, then force-resume as a last resort.
             Task.detached {
@@ -1170,6 +1190,8 @@ nonisolated final class AppcastParser: NSObject, XMLParserDelegate, @unchecked S
     private var releaseNotesText = ""
     private var enclosureURL: String?
     private var enclosureShortVersion: String?
+    private var channelText = ""
+    private var inDeltas = false
 
     func parse(data: Data) -> [AppUpdateService.SparkleItem] {
         items.removeAll()
@@ -1201,13 +1223,19 @@ nonisolated final class AppcastParser: NSObject, XMLParserDelegate, @unchecked S
             releaseNotesText = ""
             enclosureURL = nil
             enclosureShortVersion = nil
-        } else if local == "enclosure", inItem {
+            channelText = ""
+        } else if local == "deltas", inItem {
+            inDeltas = true
+        } else if local == "enclosure", inItem, !inDeltas {
+            // Enclosures inside <sparkle:deltas> are patches FROM older
+            // versions; reading them overwrote the real download and version.
             enclosureURL = attributeDict["url"]
             // Attribute may be namespaced ("sparkle:shortVersionString") or not.
+            // The build number (sparkle:version) is deliberately not a
+            // fallback: it was compared against the installed marketing
+            // version, so build 167 looked newer than 1.4.3.
             enclosureShortVersion = attributeDict["sparkle:shortVersionString"]
                 ?? attributeDict["shortVersionString"]
-                ?? attributeDict["sparkle:version"]
-                ?? attributeDict["version"]
         }
     }
 
@@ -1217,6 +1245,7 @@ nonisolated final class AppcastParser: NSObject, XMLParserDelegate, @unchecked S
         case "title":                  titleText += string
         case "shortVersionString":     shortVersionText += string
         case "releaseNotesLink":       releaseNotesText += string
+        case "channel":                channelText += string
         default: break
         }
     }
@@ -1224,8 +1253,16 @@ nonisolated final class AppcastParser: NSObject, XMLParserDelegate, @unchecked S
     func parser(_ parser: XMLParser, didEndElement elementName: String,
                 namespaceURI: String?, qualifiedName qName: String?) {
         let local = localName(elementName)
+        if local == "deltas" { inDeltas = false }
         if local == "item" {
             inItem = false
+            inDeltas = false
+            // An item with a <sparkle:channel> is a beta/alternate-channel
+            // build that Sparkle only offers to users who opted in.
+            guard channelText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                currentElement = ""
+                return
+            }
             // Resolve the display version, most specific first.
             let version = firstNonEmpty(
                 shortVersionText.trimmingCharacters(in: .whitespacesAndNewlines),

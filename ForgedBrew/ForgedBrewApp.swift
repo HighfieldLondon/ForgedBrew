@@ -732,6 +732,21 @@ final class WindowSizeGuard: NSObject, NSWindowDelegate {
 /// the keep-alive termination rules, and session-secret cleanup on quit.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Remove password helper files a crash or force-quit left behind.
+        BrewCLIService.sweepAskpassLeftovers()
+
+        // If the database was damaged and had to be rebuilt, say so once: the
+        // user's favorites, notes and tags will look like they vanished.
+        _ = DatabaseManager.shared
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            guard let backupPath = DatabaseManager.damagedDatabaseBackupPath else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "ForgedBrew's database was damaged and has been rebuilt"
+            alert.informativeText = "The app catalog will download again. Favorites, notes and tags saved before now are not in the new database. The damaged file was kept at:\n\(backupPath)"
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
         // Default a GENUINE first install to dark mode — but only that.
         // A fresh install has never shown the Welcome window, so
         // "forgedbrewLastWelcomeVersion" is still empty here (this runs before
@@ -1116,7 +1131,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A Sparkle-initiated relaunch (installingUpdate) must always terminate too,
         // or the update install stalls. The red-X close button never reaches here —
         // it's intercepted by handleCloseButton, which hides to the menu bar.
-        if userQuit || installingUpdate || !liveInMenuBar {
+        //
+        // A quit that arrives as a Quit Apple event is explicit as well: that is
+        // how the Dock's Quit item and the system's log out / restart / shut down
+        // reach me. Cancelling those blocked logout ("ForgedBrew interrupted
+        // restart") whenever the menu bar icon was on.
+        let quitEvent = Self.currentQuitEvent()
+        if quitEvent.isSystemSessionEnd || installingUpdate {
+            // Never hold up the system or Sparkle with a question.
+            return .terminateNow
+        }
+        if userQuit || quitEvent.isQuit || !liveInMenuBar {
+            let running = MainActor.assumeIsolated { AppDataService.shared.operationsInFlightCount }
+            if running > 0, !Self.confirmQuitDuringOperations(count: running) {
+                MainActor.assumeIsolated { StartupSettings.shared.userRequestedQuit = false }
+                return .terminateCancel
+            }
             return .terminateNow
         }
         // Stay alive in the menu bar: hide every window and cancel the quit.
@@ -1136,6 +1166,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
             AppDataService.shared.wipeSessionSudoPassword()
+        }
+        // An operation cut short by this quit never reaches its own cleanup, so
+        // remove any password helper files here.
+        BrewCLIService.sweepAskpassLeftovers()
+    }
+
+    // What kind of quit, if any, the Apple event being handled right now is.
+    // Four-char codes: 'aevt'/'quit' is Quit Application, and its optional
+    // 'why?' parameter says the system is ending the session
+    // ('logo' log out, 'rlgo' really log out, 'rest' restart, 'shut' shut down).
+    private static func currentQuitEvent() -> (isQuit: Bool, isSystemSessionEnd: Bool) {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventClass == 0x6165_7674,   // 'aevt'
+              event.eventID == 0x7175_6974       // 'quit'
+        else { return (false, false) }
+        let reason = event.attributeDescriptor(forKeyword: 0x7768_793F)?.enumCodeValue ?? 0  // 'why?'
+        let sessionEndReasons: Set<OSType> = [0x6C6F_676F, 0x726C_676F, 0x7265_7374, 0x7368_7574]
+        return (true, sessionEndReasons.contains(reason))
+    }
+
+    // Quitting kills a running brew partway through, which can leave a package
+    // half installed. Ask first. Returns true to go ahead with the quit.
+    private static func confirmQuitDuringOperations(count: Int) -> Bool {
+        MainActor.assumeIsolated {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = count == 1
+                ? "An install or update is still running"
+                : "\(count) installs or updates are still running"
+            alert.informativeText = "Quitting now stops Homebrew partway through and can leave a package half installed. Wait for it to finish if you can."
+            alert.addButton(withTitle: "Keep Running")
+            alert.addButton(withTitle: "Quit Anyway")
+            NSApp.activate(ignoringOtherApps: true)
+            return alert.runModal() == .alertSecondButtonReturn
         }
     }
 }

@@ -25,6 +25,8 @@ struct FormulaDetailView: View {
     @State private var isHeaderHovered = false
     // Drives the back button hover highlight.
     @State private var isBackHovered = false
+    // Drives the "Uninstall …?" confirmation for the Uninstall button.
+    @State private var confirmUninstall = false
     // Shows a transient "Copied!" confirmation on the Copy Command button.
     @State private var didCopyCommand = false
 
@@ -111,6 +113,10 @@ struct FormulaDetailView: View {
     // ---- My Note (matches the cask detail card exactly) ----
     @State private var note: String = ""
     @State private var noteJustSaved = false
+    // False until the saved note is read; the editor stays disabled until then
+    // so a quick Save can't replace an existing note with an empty field.
+    @State private var noteLoaded = false
+    @State private var noteError: String? = nil
 
     // The formula we actually render: the enriched copy when available,
     // otherwise the catalog one passed in.
@@ -396,7 +402,14 @@ struct FormulaDetailView: View {
         }
         // Load any saved note for this formula (keyed by name, same as tags).
         .task(id: formula.name) {
-            note = (try? await appData.db.fetchNote(token: formula.name)) ?? ""
+            noteLoaded = false
+            do {
+                note = try await appData.db.fetchNote(token: formula.name) ?? ""
+                noteError = nil
+                noteLoaded = true
+            } catch {
+                noteError = "Couldn't load your note: \(error.localizedDescription)"
+            }
         }
         // A toolbar is what makes AppKit reserve the title-bar safe-area gap for
         // this detail column (the browse pages get this for free via their sort
@@ -635,14 +648,22 @@ struct FormulaDetailView: View {
                     systemImage: "trash",
                     tint: ActionColors.destructive
                 ) {
-                    // Shared manager, same as the cask Uninstall button —
-                    // gated on the session admin password first.
-                    Task {
-                        guard let password = await appData.ensureSessionSudoPassword(
-                            verb: "remove", subject: formula.name
-                        ) else { return }
-                        appData.startUninstall(token: formula.name, isFormula: true, sudoPassword: password)
+                    confirmUninstall = true
+                }
+                .alert("Uninstall \(formula.name)?", isPresented: $confirmUninstall) {
+                    Button("Uninstall", role: .destructive) {
+                        // Shared manager, same as the cask Uninstall button —
+                        // gated on the session admin password first.
+                        Task {
+                            guard let password = await appData.ensureSessionSudoPassword(
+                                verb: "remove", subject: formula.name
+                            ) else { return }
+                            appData.startUninstall(token: formula.name, isFormula: true, sudoPassword: password)
+                        }
                     }
+                    Button("Cancel", role: .cancel) { }
+                } message: {
+                    Text("This removes the formula and its installed files. Anything that depends on it may stop working.")
                 }
             }
         }
@@ -1199,15 +1220,20 @@ struct FormulaDetailView: View {
                     RoundedRectangle(cornerRadius: 8)
                         .strokeBorder(.separator, lineWidth: 0.5)
                 )
+                .disabled(!noteLoaded)
+            if let noteError {
+                Text(noteError)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 8) {
                 Spacer()
                 if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button("Remove Note", role: .destructive) {
                         Task {
                             note = ""
-                            try? await appData.db.saveNote(token: formula.name, note: note)
-                            await flashNoteSaved()
-                            await appData.loadNotesAndTagsCount()
+                            await persistNote()
                         }
                     }
                     .buttonStyle(OutlinedButtonStyle())
@@ -1215,17 +1241,29 @@ struct FormulaDetailView: View {
                     .help("Delete this note")
                 }
                 Button("Save Note") {
-                    Task {
-                        try? await appData.db.saveNote(token: formula.name, note: note)
-                        await flashNoteSaved()
-                        await appData.loadNotesAndTagsCount()
-                    }
+                    Task { await persistNote() }
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .disabled(!noteLoaded)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: noteJustSaved)
+    }
+
+    // Saves the note and only then shows "Saved"; a failed write shows the
+    // error instead of a false confirmation.
+    private func persistNote() async {
+        guard noteLoaded else { return }
+        do {
+            try await appData.db.saveNote(token: formula.name, note: note)
+            noteError = nil
+        } catch {
+            noteError = "Couldn't save your note: \(error.localizedDescription)"
+            return
+        }
+        await appData.loadNotesAndTagsCount()
+        await flashNoteSaved()
     }
 
     // Brief "Saved" confirmation, matching the cask card's saveNote feedback.

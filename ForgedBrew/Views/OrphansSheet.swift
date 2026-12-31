@@ -19,6 +19,7 @@ struct OrphansSheet: View {
     @Bindable var metrics: MaintenanceMetrics
     let cli: BrewCLIService
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmRemoveAll = false
 
     // True while ANY orphan operation is in flight — a scan, a single-package
     // removal, or the Remove-All autoremove run. Drives the header Re-scan
@@ -166,7 +167,7 @@ struct OrphansSheet: View {
                         .foregroundStyle(.secondary)
 
                     Button {
-                        Task { await metrics.removeAllOrphans(cli: cli) }
+                        confirmRemoveAll = true
                     } label: {
                         Text("Remove All (\(count))")
                             .font(.system(size: 12, weight: .semibold))
@@ -177,6 +178,14 @@ struct OrphansSheet: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(busy)
+                    .alert("Remove all \(count) unused packages?", isPresented: $confirmRemoveAll) {
+                        Button("Remove All", role: .destructive) {
+                            Task { await metrics.removeAllOrphans(cli: cli) }
+                        }
+                        Button("Cancel", role: .cancel) { }
+                    } message: {
+                        Text("Homebrew will uninstall every package listed here. They were installed as dependencies and nothing installed needs them now. You can reinstall any of them later.")
+                    }
                 } else {
                     Text("No orphaned packages")
                         .font(.system(size: 11))

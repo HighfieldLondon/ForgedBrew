@@ -35,6 +35,8 @@ struct TapsView: View {
     @State private var expanded: Set<String> = []
     // Add-a-tap sheet state.
     @State private var showAddSheet = false
+    // A package row's Uninstall awaiting confirmation.
+    @State private var pendingUninstall: InstalledPackage? = nil
 
     private var query: String {
         searchText.wrappedValue.trimmingCharacters(in: .whitespaces).lowercased()
@@ -88,6 +90,52 @@ struct TapsView: View {
         } message: {
             if let tap = pendingRemove {
                 Text("This runs “brew untap \(tap.name)”, removing the tap's install recipes. Apps you already installed from it stay on your Mac and keep running — but Homebrew will no longer update or track them. Homebrew will refuse if packages are still installed from this tap. Re-add it any time with “brew tap \(tap.name)”.")
+            }
+        }
+        // The package rows' Update and Uninstall buttons were wired to empty
+        // closures here, so they did nothing. They now behave as on Installed:
+        // confirm an uninstall, ask for the admin password once per session.
+        .alert(
+            "Uninstall \(pendingUninstall.map { InstalledRowView.displayName(for: $0.token) } ?? "")?",
+            isPresented: Binding(
+                get: { pendingUninstall != nil },
+                set: { if !$0 { pendingUninstall = nil } }
+            ),
+            presenting: pendingUninstall
+        ) { pkg in
+            Button("Uninstall", role: .destructive) {
+                let target = pkg
+                pendingUninstall = nil
+                Task {
+                    guard let password = await appData.ensureSessionSudoPassword(
+                        verb: "uninstall", subject: "your apps"
+                    ) else { return }
+                    if target.type == .cask {
+                        appData.startUninstall(token: target.token, zap: true, sudoPassword: password)
+                    } else {
+                        appData.startUninstall(token: target.token, isFormula: true, sudoPassword: password)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingUninstall = nil }
+        } message: { pkg in
+            Text(pkg.type == .cask
+                 ? "This removes the app and its leftover support and configuration files."
+                 : "This removes the formula and its installed files.")
+        }
+        .sheet(item: Binding(
+            get: { appData.pendingSudoRequest },
+            set: { newValue in
+                if newValue == nil, let current = appData.pendingSudoRequest {
+                    appData.provideSudoPassword(nil, for: current)
+                }
+            }
+        )) { request in
+            SudoPasswordSheet(
+                request: request,
+                validate: { await appData.validateSudoPassword($0) }
+            ) { password in
+                appData.provideSudoPassword(password, for: request)
             }
         }
         .sheet(isPresented: $showAddSheet) {
@@ -223,7 +271,8 @@ struct TapsView: View {
 
                 Spacer()
 
-                if let remote = tap.remote, let url = URL(string: remote) {
+                if let remote = tap.remote, let url = URL(string: remote),
+                   ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                     Button {
                         NSWorkspace.shared.open(url)
                     } label: {
@@ -284,8 +333,18 @@ struct TapsView: View {
                                 dependencies: pkg.dependencies,
                                 isBusy: appData.isOperationInFlight(token: pkg.token),
                                 onTap: { _ in },
-                                onUninstall: { _ in },
-                                onUpdate: { _ in },
+                                onUninstall: { pendingUninstall = $0 },
+                                onUpdate: { pkg in
+                                    Task {
+                                        guard let password = await appData.ensureSessionSudoPassword() else { return }
+                                        appData.startInstall(
+                                            token: pkg.token,
+                                            isUpgrade: true,
+                                            isFormula: pkg.type == .formula,
+                                            sudoPassword: password
+                                        )
+                                    }
+                                },
                                 isParked: appData.isParked(pkg),
                                 onPark: { p, type, duration in
                                     Task { await appData.park(package: p, parkType: type, duration: duration) }
@@ -347,11 +406,17 @@ struct TapsView: View {
         }
     }
 
-    private func addTap(_ name: String) async {
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
-        _ = await appData.cli.addTap(trimmed)
+    // Returns nil on success, or the message to show in the sheet.
+    private func addTap(_ name: String) async -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !trimmed.isEmpty else { return nil }
+        guard BrewfileService.isValidTapName(trimmed) else {
+            return "Enter the tap as user/repo, for example hashicorp/tap."
+        }
+        let result = await appData.cli.addTap(trimmed)
         await appData.loadTaps()
+        if result.success { return nil }
+        return result.message.isEmpty ? "Homebrew couldn't add this tap." : result.message
     }
 }
 
@@ -361,10 +426,12 @@ struct TapsView: View {
 /// the host's async add closure; disables Add while empty or in flight.
 private struct AddTapSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let onAdd: (String) async -> Void
+    // Returns nil when the tap was added, or an error message to show.
+    let onAdd: (String) async -> String?
 
     @State private var name = ""
     @State private var working = false
+    @State private var errorMessage: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -380,6 +447,15 @@ private struct AddTapSheet: View {
                 .frame(width: 320)
                 .disableAutocorrection(true)
 
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+                    .lineLimit(6)
+                    .frame(width: 320, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
@@ -387,9 +463,16 @@ private struct AddTapSheet: View {
                 Button("Add") {
                     working = true
                     Task {
-                        await onAdd(name)
+                        errorMessage = nil
+                        let failure = await onAdd(name)
                         working = false
-                        dismiss()
+                        // Stay open on failure so the reason is visible and the
+                        // name can be corrected.
+                        if let failure {
+                            errorMessage = failure
+                        } else {
+                            dismiss()
+                        }
                     }
                 }
                 .buttonStyle(.borderedProminent)

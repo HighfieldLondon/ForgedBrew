@@ -99,6 +99,13 @@ nonisolated struct OutdatedFormulaInfo: Codable, Sendable {
         case currentVersion = "current_version"
         case pinned
     }
+
+    // `brew outdated` reports a formula from a third-party tap by its full name
+    // ("user/tap/foo"), while `brew info --installed` lists it as "foo". This
+    // is the name to match against the installed list.
+    var shortName: String {
+        name.split(separator: "/").last.map(String.init) ?? name
+    }
 }
 
 nonisolated struct OutdatedCaskInfo: Codable, Sendable {
@@ -133,6 +140,9 @@ nonisolated struct BrewOutdatedOutput: Codable, Sendable {
 nonisolated struct BrewInfoCask: Codable, Sendable {
     let token: String
     let version: String?
+    // The version actually on this Mac (brew's `installed`), which trails
+    // `version` (the catalog's latest) whenever the cask is outdated.
+    let installedVersion: String?
     // Unix epoch seconds when the cask was installed/updated. Present in
     // `brew info --cask --json=v2`. Optional because older brew or partial
     // installs may omit it.
@@ -151,6 +161,7 @@ nonisolated struct BrewInfoCask: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case token
         case version
+        case installedVersion = "installed"
         case installedTime = "installed_time"
         case artifacts
         case homepage
@@ -161,6 +172,7 @@ nonisolated struct BrewInfoCask: Codable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         token = try c.decode(String.self, forKey: .token)
         version = try c.decodeIfPresent(String.self, forKey: .version)
+        installedVersion = try? c.decodeIfPresent(String.self, forKey: .installedVersion)
         installedTime = try c.decodeIfPresent(Double.self, forKey: .installedTime)
         homepage = try? c.decodeIfPresent(String.self, forKey: .homepage)
         url = try? c.decodeIfPresent(String.self, forKey: .url)

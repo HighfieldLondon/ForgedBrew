@@ -26,7 +26,22 @@ nonisolated enum BrewfileService {
     // (as `brew "name"`), then casks (as `cask "token"`), each sorted
     // alphabetically for a stable, diff-friendly file. A leading
     // `tap "homebrew/cask"` line is included so the file is self-contained.
-    static func generate(from packages: [InstalledPackage]) -> String {
+    // Taps Homebrew provides by default. They need no `tap` line, and current
+    // `brew bundle` rejects one for them.
+    static let builtInTaps: Set<String> = ["homebrew/core", "homebrew/cask", "homebrew/bundle"]
+
+    // A valid `user/repo` tap name. Checked before a name from a Brewfile is
+    // handed to `brew tap`, so a crafted line can't pass it a flag or a URL.
+    static func isValidTapName(_ name: String) -> Bool {
+        let parts = name.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return false }
+        return parts.allSatisfy { part in
+            guard let first = part.first, first.isLetter || first.isNumber else { return false }
+            return part.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "." }
+        }
+    }
+
+    static func generate(from packages: [InstalledPackage], taps: [String] = []) -> String {
         let formulae = packages
             .filter { $0.type == .formula }
             .map { $0.token }
@@ -36,8 +51,16 @@ nonisolated enum BrewfileService {
             .map { $0.token }
             .sorted()
 
+        // The user's third-party taps come first: without them, a package that
+        // lives in one can't be found when the file is restored on another Mac.
         var lines: [String] = []
-        lines.append("tap \"homebrew/cask\"")
+        let extraTaps = taps
+            .map { $0.lowercased() }
+            .filter { !builtInTaps.contains($0) && isValidTapName($0) }
+            .sorted()
+        for tap in Set(extraTaps).sorted() {
+            lines.append("tap \"\(tap)\"")
+        }
         if !formulae.isEmpty {
             lines.append("")
             for name in formulae {
@@ -51,6 +74,7 @@ nonisolated enum BrewfileService {
             }
         }
         // Trailing newline so the file is POSIX-friendly.
+        while lines.first == "" { lines.removeFirst() }
         return lines.joined(separator: "\n") + "\n"
     }
 

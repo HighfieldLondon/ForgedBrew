@@ -398,6 +398,19 @@ struct UpdatesView: View {
     // Selection scoped to rows that are still outdated (a token can leave the
     // top list mid-flight once its upgrade finishes; we never want to act on a
     // stale selection).
+    private var isSearching: Bool {
+        !searchText.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    // Outdated packages hidden from the list: by the search, or because parked.
+    private var hiddenBySearchCount: Int {
+        isSearching ? appData.outdatedExcludingParked().count - outdated.count : 0
+    }
+    private var parkedOutdatedCount: Int {
+        appData.installedPackages.filter { $0.isOutdated }.count
+            - appData.outdatedExcludingParked().count
+    }
+
     private var selectedOutdated: [InstalledPackage] {
         outdated.filter { selection.contains($0.token) }
     }
@@ -547,7 +560,8 @@ struct UpdatesView: View {
                     Button {
                         startUpgradeAll()
                     } label: {
-                        Label("Update All", systemImage: "arrow.up.circle.fill")
+                        Label(isSearching ? "Update \(outdated.count) Shown" : "Update All",
+                              systemImage: "arrow.up.circle.fill")
                             .font(.system(size: 13, weight: .semibold))
                             // Manual amber fill instead of .borderedProminent —
                             // the prominent style over-brightens the tint into a
@@ -577,7 +591,7 @@ struct UpdatesView: View {
               let progress = appData.installProgress[token] else { return nil }
         if case .failed(let message) = progress.phase {
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "Update failed. Open this package for the full log." : trimmed
+            return trimmed.isEmpty ? "Update failed. The full log is in ~/Library/Logs/ForgedBrew." : trimmed
         }
         return nil
     }
@@ -685,9 +699,14 @@ struct UpdatesView: View {
                 .font(.system(size: 22))
                 .foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 2) {
-                Text("You're all caught up")
+                Text(hiddenBySearchCount > 0 ? "No updates match your search"
+                     : "You're all caught up")
                     .font(.system(size: 13, weight: .semibold))
-                Text("Every installed package is on its latest version.")
+                Text(hiddenBySearchCount > 0
+                     ? "\(hiddenBySearchCount) other \(hiddenBySearchCount == 1 ? "update is" : "updates are") available. Clear the search to see \(hiddenBySearchCount == 1 ? "it" : "them")."
+                     : (parkedOutdatedCount > 0
+                        ? "Nothing to update. \(parkedOutdatedCount) parked \(parkedOutdatedCount == 1 ? "package has" : "packages have") a newer version held back."
+                        : "Every installed package is on its latest version."))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -784,7 +803,10 @@ struct UpdatesView: View {
             // Upgrade only the non-parked outdated packages so brew never touches
             // (and can't downgrade/clobber) anything the user has parked. Each
             // row shows its own progress HUD via the shared install manager.
-            let packages = appData.outdatedExcludingParked()
+            // `outdated` is the list on screen: non-parked, and narrowed by the
+            // search field. Updating everything while a search hid most of the
+            // rows upgraded packages the user couldn't see.
+            let packages = outdated
             appData.startBatchUpgrade(packages: packages, sudoPassword: password)
             await MainActor.run {
                 upgradeTask = nil

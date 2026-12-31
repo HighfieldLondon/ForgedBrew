@@ -57,6 +57,8 @@ struct CaskRecord: FetchableRecord, PersistableRecord, TableRecord {
     var userNotes: String?
     var cachedAt: Double?
     var tapGitHead: String?
+    // The cask's depends_on block as JSON (nil when it has none).
+    var dependsOnJSON: String?
 
     init(row: Row) {
         self.token = row["token"]
@@ -76,6 +78,7 @@ struct CaskRecord: FetchableRecord, PersistableRecord, TableRecord {
         self.userNotes = row["userNotes"]
         self.cachedAt = row["cachedAt"]
         self.tapGitHead = row["tapGitHead"]
+        self.dependsOnJSON = row["dependsOnJSON"]
     }
 
     func encode(to container: inout PersistenceContainer) {
@@ -96,6 +99,7 @@ struct CaskRecord: FetchableRecord, PersistableRecord, TableRecord {
         container["userNotes"] = userNotes
         container["cachedAt"] = cachedAt
         container["tapGitHead"] = tapGitHead
+        container["dependsOnJSON"] = dependsOnJSON
     }
 
     // Builds a row from live catalog metadata. Install counts are passed in
@@ -123,6 +127,9 @@ struct CaskRecord: FetchableRecord, PersistableRecord, TableRecord {
         self.userNotes = nil
         self.cachedAt = Date().timeIntervalSince1970
         self.tapGitHead = cask.tapGitHead
+        self.dependsOnJSON = cask.dependsOn
+            .flatMap { try? JSONEncoder().encode($0) }
+            .flatMap { String(data: $0, encoding: .utf8) }
     }
 
     // Reconstructs a CaskMetadata. Because CaskMetadata has no memberwise public
@@ -148,7 +155,9 @@ struct CaskRecord: FetchableRecord, PersistableRecord, TableRecord {
             "auto_updates": autoUpdates,
             "deprecated": deprecated,
             "tap_git_head": tapGitHead as Any,
-            "depends_on": NSNull(),
+            "depends_on": dependsOnJSON
+                .flatMap { $0.data(using: .utf8) }
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? NSNull(),
             "ruby_source_path": NSNull(),
             "install_count_30d": installCount30d,
             "install_count_90d": installCount90d,
@@ -369,13 +378,6 @@ actor DatabaseManager {
                     try? fm.moveItem(at: from, to: to)
                 }
             }
-        }
-
-        let queue: DatabaseQueue
-        do {
-            queue = try DatabaseQueue(path: dbURL.path)
-        } catch {
-            fatalError("Failed to open database: \(error.localizedDescription)")
         }
 
         var migrator = DatabaseMigrator()
@@ -671,14 +673,92 @@ actor DatabaseManager {
             try db.execute(sql: "ALTER TABLE casks ADD COLUMN downloadURL TEXT")
         }
 
-        do {
-            try migrator.migrate(queue)
-        } catch {
-            fatalError("Failed to migrate database: \(error.localizedDescription)")
+        // v11:
+        //  • dependsOnJSON keeps a cask's depends_on (minimum macOS, required
+        //    casks), which the row round-trip used to drop.
+        //  • The stored cask ETag is cleared so the next refresh downloads the
+        //    catalog again and rewrites every row: auto_updates and depends_on
+        //    were decoded as missing before, so existing rows hold wrong values.
+        //  • casks_fts is rebuilt. Catalog refreshes replaced rows without
+        //    firing the delete trigger, leaving a stale index entry behind each
+        //    time, so the index grew on every refresh.
+        migrator.registerMigration("v11") { db in
+            try db.execute(sql: "ALTER TABLE casks ADD COLUMN dependsOnJSON TEXT")
+            // Clearing the freshness stamp as well makes that refresh happen at
+            // this launch, not up to six hours later.
+            try db.execute(sql: "DELETE FROM appMetadata WHERE key IN ('etag_casks', 'lastRefresh_casks')")
+            try db.execute(sql: "INSERT INTO casks_fts(casks_fts) VALUES('rebuild')")
         }
 
-        self.dbQueue = queue
+        // Open and migrate. If the file can't be opened or migrated (corruption,
+        // a half-written file after a crash), set it aside and start a fresh
+        // database once, instead of crashing at every launch from then on. The
+        // catalog refills from Homebrew; the old file is kept for recovery.
+        func openAndMigrate() throws -> DatabaseQueue {
+            var config = Configuration()
+            // Another copy of the app (or a slow first migration) may hold the
+            // file briefly; wait instead of failing with "database is locked".
+            config.busyMode = .timeout(15)
+            config.prepareDatabase { db in
+                // Makes INSERT OR REPLACE fire the casks_ad delete trigger, so
+                // replacing a row also removes its old search-index entry.
+                try db.execute(sql: "PRAGMA recursive_triggers = ON")
+            }
+            let queue = try DatabaseQueue(path: dbURL.path, configuration: config)
+            try migrator.migrate(queue)
+            // One time only: hand back the disk space the overgrown search
+            // index was holding (hundreds of MB on a long-used install). VACUUM
+            // can't run inside a migration's transaction, hence the flag.
+            let compactedKey = "compactedAfterV11"
+            let alreadyCompacted = (try? queue.read { db in
+                try Row.fetchOne(db, sql: "SELECT 1 FROM appMetadata WHERE key = ?",
+                                 arguments: [compactedKey]) != nil
+            }) ?? true
+            if !alreadyCompacted {
+                try? queue.vacuum()
+                try? queue.write { db in
+                    try db.execute(
+                        sql: "INSERT OR REPLACE INTO appMetadata (key, value) VALUES (?, '1')",
+                        arguments: [compactedKey])
+                }
+            }
+            return queue
+        }
+
+        do {
+            self.dbQueue = try openAndMigrate()
+        } catch {
+            // Only genuine file damage justifies starting over. Anything else
+            // (locked by another process, disk full, permissions) is temporary
+            // or fixable, and resetting would throw away the user's data for
+            // nothing, so those still stop the launch as before.
+            let code = (error as? DatabaseError)?.resultCode
+            guard code == .SQLITE_CORRUPT || code == .SQLITE_NOTADB else {
+                fatalError("Failed to open database: \(error.localizedDescription)")
+            }
+            NSLog("ForgedBrew: database unusable (%@); moving it aside and starting fresh.",
+                  String(describing: error))
+            let stamp = Int(Date().timeIntervalSince1970)
+            let asideBase = forgedDir.appendingPathComponent("forgedbrew-damaged-\(stamp).db").path
+            for suffix in ["", "-wal", "-shm"] {
+                let from = dbURL.path + suffix
+                if fm.fileExists(atPath: from) {
+                    try? fm.moveItem(atPath: from, toPath: asideBase + suffix)
+                }
+            }
+            do {
+                self.dbQueue = try openAndMigrate()
+                Self.damagedDatabaseBackupPath = asideBase
+            } catch {
+                fatalError("Failed to open database: \(error.localizedDescription)")
+            }
+        }
     }
+
+    // Set when this launch had to set a damaged database aside and start over.
+    // Holds the path of the kept copy so the app can tell the user. Written
+    // once during init, before anything else can read it.
+    nonisolated(unsafe) static var damagedDatabaseBackupPath: String? = nil
 
     // MARK: - Cask catalog (read/write)
 
@@ -691,8 +771,30 @@ actor DatabaseManager {
                 let record = CaskRecord(cask: cask)
                 try record.insert(db, onConflict: .replace)
             }
+            // Drop casks Homebrew has removed or renamed, so they stop showing
+            // up as installable ghosts. Only for a full-size payload (a partial
+            // one must never wipe the catalog), and never a cask the user still
+            // has installed or favorited, whose rows the lists join against.
+            guard casks.count >= Self.minimumFullCatalogCount else { return }
+            try db.execute(sql: "CREATE TEMP TABLE IF NOT EXISTS keepTokens (token TEXT PRIMARY KEY)")
+            try db.execute(sql: "DELETE FROM keepTokens")
+            for cask in casks {
+                try db.execute(sql: "INSERT OR IGNORE INTO keepTokens (token) VALUES (?)",
+                               arguments: [cask.token])
+            }
+            try db.execute(sql: """
+                DELETE FROM casks
+                WHERE token NOT IN (SELECT token FROM keepTokens)
+                  AND token NOT IN (SELECT token FROM favorites)
+                  AND token NOT IN (SELECT token FROM installedPackages)
+                """)
+            try db.execute(sql: "DELETE FROM keepTokens")
         }
     }
+
+    // A catalog payload smaller than this is treated as partial and never
+    // triggers pruning. Both real catalogs hold several thousand entries.
+    private static let minimumFullCatalogCount = 1000
 
     // Persist a resolved GitHub SPDX license for a cask token. Called from the
     // detail page once a real license is fetched from GitHub. Survives catalog
@@ -748,6 +850,21 @@ actor DatabaseManager {
                 let record = FormulaRecord(formula: formula, installCount30d: formula.installCount30d)
                 try record.insert(db, onConflict: .replace)
             }
+            // Same pruning as saveCasks, for formulae Homebrew has removed.
+            guard formulas.count >= Self.minimumFullCatalogCount else { return }
+            try db.execute(sql: "CREATE TEMP TABLE IF NOT EXISTS keepTokens (token TEXT PRIMARY KEY)")
+            try db.execute(sql: "DELETE FROM keepTokens")
+            for formula in formulas {
+                try db.execute(sql: "INSERT OR IGNORE INTO keepTokens (token) VALUES (?)",
+                               arguments: [formula.name])
+            }
+            try db.execute(sql: """
+                DELETE FROM formulas
+                WHERE name NOT IN (SELECT token FROM keepTokens)
+                  AND name NOT IN (SELECT token FROM favorites)
+                  AND name NOT IN (SELECT token FROM installedPackages)
+                """)
+            try db.execute(sql: "DELETE FROM keepTokens")
         }
     }
 
@@ -963,6 +1080,50 @@ actor DatabaseManager {
                 let note: String = row["userNote"] ?? ""
                 return (cask: CaskRecord(row: row).toCaskMetadata(), note: note)
             }
+        }
+    }
+
+    // Every saved note as a list row, most recently edited first. Unlike
+    // fetchAllNotes this includes notes on formulae (and on packages that have
+    // since left the catalog), which the cask-only join silently dropped.
+    func fetchNotedItems() async throws -> [NotedCask] {
+        try await dbQueue.read { db in
+            var items: [(item: NotedCask, updatedAt: Double)] = []
+
+            let caskRows = try Row.fetchAll(db, sql: """
+                SELECT casks.*, userNotes.note AS userNote, userNotes.updatedAt AS noteUpdatedAt
+                FROM userNotes
+                JOIN casks ON casks.token = userNotes.token
+                WHERE userNotes.note IS NOT NULL AND userNotes.note <> ''
+                """)
+            for row in caskRows {
+                let cask = CaskRecord(row: row).toCaskMetadata()
+                items.append((
+                    NotedCask(token: cask.token, displayName: cask.displayName,
+                              note: row["userNote"] ?? "", isFormula: false),
+                    row["noteUpdatedAt"] ?? 0
+                ))
+            }
+
+            let otherRows = try Row.fetchAll(db, sql: """
+                SELECT userNotes.token AS token, userNotes.note AS userNote,
+                       userNotes.updatedAt AS noteUpdatedAt,
+                       EXISTS(SELECT 1 FROM formulas WHERE formulas.name = userNotes.token) AS isFormula
+                FROM userNotes
+                WHERE userNotes.note IS NOT NULL AND userNotes.note <> ''
+                  AND userNotes.token NOT IN (SELECT token FROM casks)
+                """)
+            for row in otherRows {
+                let token: String = row["token"] ?? ""
+                guard !token.isEmpty else { continue }
+                items.append((
+                    NotedCask(token: token, displayName: token,
+                              note: row["userNote"] ?? "", isFormula: row["isFormula"] ?? false),
+                    row["noteUpdatedAt"] ?? 0
+                ))
+            }
+
+            return items.sorted { $0.updatedAt > $1.updatedAt }.map(\.item)
         }
     }
 

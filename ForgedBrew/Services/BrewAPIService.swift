@@ -234,12 +234,20 @@ actor BrewAPIService {
         config.timeoutIntervalForResource = 120
         self.session = URLSession(configuration: config)
 
+        // For models with NO CodingKeys that rely on snake_case conversion
+        // (the analytics and SerpApi responses). It must not be used for a
+        // model that declares its own snake_case CodingKeys: the strategy
+        // renames the JSON key first, the explicit key then matches nothing,
+        // and the field silently decodes as missing. That is what broke GitHub
+        // stars/licenses and every cask's auto_updates and depends_on. Those
+        // models go through `plainDecoder`.
         let dec = JSONDecoder()
-        // Models already use explicit CodingKeys; this is a safe fallback
-        // for any future fields that arrive in snake_case.
         dec.keyDecodingStrategy = .convertFromSnakeCase
         self.decoder = dec
     }
+
+    // No key strategy: for models whose CodingKeys name the JSON keys exactly.
+    private let plainDecoder = JSONDecoder()
 
     // Generic JSON GET. `cachePolicy` overrides the session default
     // (.returnCacheDataElseLoad) per request. The session default is cache-FIRST,
@@ -250,7 +258,8 @@ actor BrewAPIService {
     // returns 304 when unchanged) instead of being trusted indefinitely.
     private func fetch<T: Decodable>(
         _ url: URL,
-        cachePolicy: URLRequest.CachePolicy? = nil
+        cachePolicy: URLRequest.CachePolicy? = nil,
+        explicitKeys: Bool = false
     ) async throws -> T {
         var request = URLRequest(url: url)
         request.setValue("ForgedBrew/1.0", forHTTPHeaderField: "User-Agent")
@@ -279,7 +288,7 @@ actor BrewAPIService {
         }
 
         do {
-            return try decoder.decode(T.self, from: data)
+            return try (explicitKeys ? plainDecoder : decoder).decode(T.self, from: data)
         } catch {
             throw BrewAPIError.decodingError(error)
         }
@@ -312,7 +321,7 @@ actor BrewAPIService {
         guard let url = URL(string: "https://formulae.brew.sh/api/cask.json") else {
             throw BrewAPIError.invalidURL
         }
-        return try await fetch(url)
+        return try await fetch(url, explicitKeys: true)
     }
 
     // Conditional full-cask pull. Sends If-None-Match with the supplied
@@ -358,7 +367,7 @@ actor BrewAPIService {
         }
 
         do {
-            let casks = try decoder.decode([CaskMetadata].self, from: data)
+            let casks = try plainDecoder.decode([CaskMetadata].self, from: data)
             return (casks, newETag ?? etag)
         } catch {
             throw BrewAPIError.decodingError(error)
@@ -372,7 +381,7 @@ actor BrewAPIService {
         // Per-cask version/license/dates shown in the detail view change on each
         // release — revalidate so a reopened detail view isn't stuck on an old
         // cached copy. Cheap: a 304 when nothing changed.
-        return try await fetch(url, cachePolicy: .reloadRevalidatingCacheData)
+        return try await fetch(url, cachePolicy: .reloadRevalidatingCacheData, explicitKeys: true)
     }
 
     // Probe the *download* size (bytes) of a cask's primary artifact for
@@ -736,7 +745,7 @@ actor BrewAPIService {
         // Stars/license change over time; this is only reached when our own
         // 1-hour TTL has expired, so revalidate against GitHub rather than let
         // the URL cache serve an indefinitely-stale /repos response.
-        let result: GitHubRepo = try await fetch(url, cachePolicy: .reloadRevalidatingCacheData)
+        let result: GitHubRepo = try await fetch(url, cachePolicy: .reloadRevalidatingCacheData, explicitKeys: true)
         storeCapped(result, forKey: key, in: &githubRepoCache, cap: 300)
         return result
     }
@@ -911,7 +920,7 @@ actor BrewAPIService {
 
         let response: GitHubSearchResponse
         do {
-            response = try await fetch(url)
+            response = try await fetch(url, explicitKeys: true)
         } catch {
             // Network/rate error — don't cache, allow a later retry.
             return nil

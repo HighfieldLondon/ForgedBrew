@@ -103,9 +103,8 @@ final class TopgradeService {
             // own sudo path is -A; for topgrade's direct `sudo` calls we ALSO set
             // SUDO_ASKPASS so any -A-capable invocation can read the password.
             // The reliable channel is the password file the helper cats.
-            if let password = sudoPassword, let askpass {
+            if sudoPassword != nil, let askpass {
                 env["SUDO_ASKPASS"] = askpass.scriptPath
-                env["FORGEDBREW_ASKPASS_PASSWORD"] = password
             }
             process.environment = env
 
@@ -215,13 +214,13 @@ final class TopgradeService {
         #!/bin/sh
         if [ -f "\(pwURL.path)" ]; then
           cat "\(pwURL.path)"
-        elif [ -n "$FORGEDBREW_ASKPASS_PASSWORD" ]; then
-          printf '%s\\n' "$FORGEDBREW_ASKPASS_PASSWORD"
         fi
         """
         do {
-            try pwBytes.write(to: pwURL, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pwURL.path)
+            guard FileManager.default.createFile(
+                atPath: pwURL.path, contents: pwBytes,
+                attributes: [.posixPermissions: 0o600]
+            ) else { return nil }
             try body.write(to: scriptURL, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
             return AskpassAssets(scriptPath: scriptURL.path, passwordFilePath: pwURL.path)
