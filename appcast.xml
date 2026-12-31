@@ -5,7 +5,25 @@
         <link>https://raw.githubusercontent.com/HighfieldLondon/ForgedBrew/main/appcast.xml</link>
         <description>Most recent updates to ForgedBrew.</description>
         <language>en</language>
-                                                                                <item>
+                                                                                        <item>
+            <title>Version 2.5.1</title>
+            <description><![CDATA[
+                <h2>ForgedBrew 2.5.1</h2>
+                <p>Further enhancements and features: a full security and reliability pass. Safer admin password handling, confirmations before anything is removed, a prompt before quitting mid-install, accurate failure reporting with Show Logs, a Vulnerability Scan that checks your installed versions, safer notes, tap and Brewfile fixes, and a much smaller database.</p>
+            ]]></description>
+            <pubDate>Thu, 31 Dec 2026 14:57:20 +0000</pubDate>
+            <sparkle:version>251</sparkle:version>
+            <sparkle:shortVersionString>2.5.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.6</sparkle:minimumSystemVersion>
+            <enclosure
+                url="https://github.com/HighfieldLondon/ForgedBrew/releases/download/v2.5.1/ForgedBrew.dmg"
+                sparkle:version="251"
+                sparkle:shortVersionString="2.5.1"
+                length="13166895"
+                type="application/octet-stream"
+                sparkle:edSignature="4I/cQn/u2BlavRorRvE98KucAqCFohGbRDUVx0A7bX4XbPoZwmOtbswhzipe9QMcmutU14VwGxEB0+dJdBiwCA==" />
+        </item>
+        <item>
             <title>Version 2.5.0</title>
             <description><![CDATA[
                 <h2>ForgedBrew 2.5.0</h2>
